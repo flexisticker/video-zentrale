@@ -3,6 +3,10 @@
 Name in der Oberfläche seit 1.6.0: **Micha’s Video-Zentrale** (`APP_NAME` in `server/version.js` und `public/app.js`).
 Repo/Image-Name bleibt `video-zentrale`.
 
+**Regel (Kundenvorgabe 21.11.2026, gilt für alle Projekte):** Bei 2FA führen höchstens 10 Fehlversuche zu einer Sperre
+(Zähler je Konto dauerhaft gespeichert, über alle Code-Prüfungen hinweg). Die Zentrale hat bisher keine 2FA (nur Passwort, 5 Fehlversuche → 15 Min.) –
+wird sie eingebaut, gilt die Regel.
+
 Keine Passwörter, Tokens oder API-Schlüssel hier eintragen. Kommunikation mit dem Kunden auf **Deutsch, Du-Form**
 (gleicher Kunde wie Flex-Studio / `flexisticker/tassenanimierer`, Unraid-Server `PowerServer` 192.168.1.10).
 
