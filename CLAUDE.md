@@ -493,6 +493,13 @@ selbst in YouTube Studio), TikTok = **Entwurf** im Posteingang (Kunde postet in 
   Getestet: Kdenlive 23.08 (Ubuntu) unter Xvfb öffnet Short + Langfassung (Screenshot), melt-Render = Zentrale-Render (Bild, Hook, Emoji, Freeze, Länge 26,2 s, Ton −13,9/−14 LUFS),
   Rückweg übernommen, Oberfläche 1300/390 px. **Nicht getestet:** Kdenlive unter Windows (UNC-Pfad `//PowerServer/…`), neuere Kdenlive-Versionen (25/26), echte Twitch-Aufnahmen.
   Test-Werkzeug: `apt-get install kdenlive melt xvfb` (melt braucht `xvfb-run` für qtblend); Kdenlive braucht `dbus-run-session`, vor jedem Start `/tmp/kdenlivelock` löschen.
+- 1.36.1: Kunde nutzt **Kdenlive-MCP `Jemo69/kdenlive-mcp`** (Python, bearbeitet die Projektdatei direkt, braucht Kdenlive nicht; läuft auf seinem PC in der Claude-Desktop-App,
+  **nicht** in der Cloud-Sitzung; Remote-Control-Ordner „Claude Ordner“ auf SuperPC wird Cloud-Sitzungen nicht angeboten). Der MCP versteht nur Format **1.1**
+  (Zeiten als „HH:MM:SS.mmm“, sonst `TimecodeError`) → `kd.build()` schreibt jetzt 1.1: Medien als `<chain>`, Spur-Tractors, Sequenz-Tractor `id = {uuid}` mit
+  `kdenlive:uuid`/`sequenceproperties.*`/`producer_type 17`/`duration HH:MM:SS:FF`, danach Bin-Chains + `main_bin` (docproperties.version 1.1, uuid/opensequences/activetimeline = Sequenz),
+  zuletzt Projekt-Tractor mit `kdenlive:projectTractor`. Vorlage: Kdenlive-Testdatei `tests/dataset/clip-ids.kdenlive` (v25.08.3) + `dev-docs/fileformat.md`.
+  Geprüft: MCP `validate` 0 Fehler, `project_info`/`tracks`, `trim_clip` ändert → Kdenlive 23.08 öffnet direkt (ohne Hochstufen), melt-Render unverändert (26,2 s, −13,9 LUFS).
+  MCP kennt Gruppen nicht → LIESMICH sagt Claude: Spiel/Facecam/Ton gleich ändern. MCP-`volume` will `gain` statt `level` (wir schreiben `level`, MLT kann beides).
 - **Regel (Kundenvorgabe 28.11.2026):** Alles in den Videos muss **gewerblich nutzbar** sein (Twitch-Bits = gewerblich). Schriften (OFL/Apache), Noto-Emoji (Apache 2.0) ok;
   KI-Musik/Sounds über fal (Sonilo): Recht hängt laut Sonilo vom Konto-Tarif ab – im Zweifel Herkunft/Lizenz festhalten. Eigene Musik (Epidemic) = Tarif des Kunden.
   Neue Effekte/Sounds/Musik nur aus gewerblich nutzbaren Quellen oder per fal erzeugen.

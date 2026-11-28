@@ -1,5 +1,9 @@
 // Was ist neu – neueste Version oben. Bei jeder Auslieferung ergänzen (und package.json-Version erhöhen).
 export const CHANGELOG = [
+  { version: '1.36.1', date: '28.11.2026', items: [
+    '🎬 Kdenlive-Projekte jetzt im aktuellen Kdenlive-Format – damit kann auch Claude mit dem Kdenlive-MCP (Jemo69/kdenlive-mcp) auf deinem PC die Projekte lesen und ändern (Clips kürzen, verschieben, Effekte, Spuren).',
+    'In der LIESMICH.txt im Projektordner stehen jetzt auch Hinweise für Claude (welche Spuren zusammengehören, Kdenlive vorher schließen).',
+  ] },
   { version: '1.36.0', date: '28.11.2026', items: [
     '🎬 Neu: „In Kdenlive bearbeiten“ bei jedem Short, jeder Lang- und Kurzfassung. Die Zentrale legt unter videos\\kdenlive\\<Name> ein Kdenlive-Projekt ab, das direkt auf dein Rohvideo zugreift: Spiel und Facecam als eigene Spuren (gleicher Ausschnitt wie in der Zentrale), Untertitel und Einblendungen (Hook-Text, Emojis, Texte) als durchsichtige Ebenen, Ton, Musik und Soundeffekte auf eigenen Tonspuren. Schnitte lassen sich verschieben, verlängern oder zurückholen.',
     '↩️ Rückweg: Renderst du in Kdenlive ein MP4 in denselben Ordner, übernimmt die Zentrale es nach 1–2 Minuten automatisch für dieses Video – Titel, Beschreibung und Titelbild bleiben.',

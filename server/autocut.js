@@ -1192,6 +1192,7 @@ function wordsToSrt(words) {
   return lines.map((l, i) => `${i + 1}\n${t(l[0].s)} --> ${t(l[l.length - 1].e)}\n${l.map((w) => w.t).join(' ').trim()}\n`).join('\n');
 }
 
+const num2 = (x) => String(Math.round(x * 100) / 100).replace('.', ',');
 const kdFolderName = (out) => path.parse(out.file).name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120) || out.id;
 
 async function runKdenlive(id) {
@@ -1384,6 +1385,12 @@ async function runKdenlive(id) {
       '', 'Zurück in die Zentrale: Projekt → Rendern → als MP4 in DIESEN Ordner speichern (Name egal) → „In Datei rendern“.',
       'Die Zentrale übernimmt das fertige Video innerhalb von 1–2 Minuten nach dem Rendern für „' + out.file + '“ (Titel, Beschreibung und Titelbild bleiben).',
       ...(notes.length ? ['', 'Hinweise:', ...notes.map((x) => '- ' + x)] : []),
+      '', 'Mit Claude (Kdenlive-MCP) bearbeiten – Hinweise für Claude:',
+      '- Kdenlive mit diesem Projekt vorher schließen, sonst überschreibt Kdenlive die Änderungen beim Speichern.',
+      '- Spuren: ' + proj.tracks.map((t) => `„${t.name}“ (${t.type === 'audio' ? 'Ton' : 'Bild'})`).join(', ') + '.',
+      '- Ein Ausschnitt aus dem Rohvideo liegt gleichzeitig auf „Ton“ und „Bild“ bzw. „Spiel“ und „Facecam“ (gleiche Stelle auf der Zeitleiste) – beim Schneiden, Kürzen oder Verschieben immer alle diese Spuren gleich ändern.',
+      '- „Untertitel“ und „Einblendungen“ sind fertig gerechnete Ebenen über die ganze Länge – nach Schnittänderungen passen sie nicht mehr genau; dann in der Zentrale neu rechnen lassen oder die Ebene ausblenden.',
+      '- Zeitangaben in Bildern: ' + num2(proj.fps) + ' Bilder je Sekunde.',
     ];
     fs.writeFileSync(path.join(dir, 'LIESMICH.txt'), help.join('\r\n') + '\r\n');
     const at = new Date().toISOString();
