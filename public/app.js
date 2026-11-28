@@ -1586,9 +1586,12 @@ async function narrDialog(v) {
   origSel.addEventListener('change', () => {
     if (info.hasMusic) { musicCb.disabled = origSel.value !== 'aus'; musicCb.checked = origSel.value === 'aus'; }
     musicLabel(); updCost();
+    // Originalton aus → die Stimme muss erzählen, nicht nur fragen
+    if (origSel.value === 'aus') { if (amountSel.value !== 'durchgehend') amountSel.value = 'durchgehend'; if (styleSel.value === 'fragend') styleSel.value = 'erzaehler'; }
   });
   musicLabel();
   const wish = h('input', { placeholder: 'Wunsch (optional), z. B. „mehr über den Bosskampf“, „am Ende nach dem besten Moment fragen“' });
+  const context = h('textarea', { rows: 2, value: d.context || '', placeholder: 'Was passiert im Video? z. B. „Nadine von Fleggadruck bedruckt einen Pferdehalfter mit DTF – klappt das auf dem Leder?“' });
   const rowsBox = h('div', { class: 'narrlines' });
   const note = h('p', { class: 'hint' });
   const MOODS = { neugierig: 'neugierig', aufgeregt: 'aufgeregt', lachend: 'lachend', ueberrascht: 'überrascht', ruhig: 'ruhig', fluesternd: 'flüsternd' };
@@ -1614,7 +1617,7 @@ async function narrDialog(v) {
   const genBtn = h('button', { class: 'btn', onclick: async () => {
     genBtn.disabled = true; genBtn.textContent = '✍️ KI schreibt …';
     try {
-      const r = await api('POST', `/api/videos/${v.id}/narr/script`, { style: styleSel.value, amount: amountSel.value, wish: wish.value, voice: voiceSel.value, cuts: cutsCb.checked });
+      const r = await api('POST', `/api/videos/${v.id}/narr/script`, { style: styleSel.value, amount: amountSel.value, wish: wish.value, voice: voiceSel.value, cuts: cutsCb.checked, context: context.value, orig: origSel.value });
       rowsBox.replaceChildren(); rows = [];
       for (const l of r.lines) addRow(l);
       showCuts(cutsCb.checked ? r.cuts : []);
@@ -1627,14 +1630,14 @@ async function narrDialog(v) {
     const lines = rows.map((r) => ({ at: Number(r.at.value) || 0, text: r.text.value.trim(), mood: r.mood.value })).filter((l) => l.text);
     try {
       Object.assign(v, await api('POST', `/api/videos/${v.id}/narr`, { lines: lines.length ? lines : undefined, voice: voiceSel.value, style: styleSel.value, amount: amountSel.value,
-        music: musicCb.checked, captions: capCb.checked, wish: wish.value, orig: origSel.value, cuts: cutsCb.checked,
+        music: musicCb.checked, captions: capCb.checked, wish: wish.value, context: context.value, orig: origSel.value, cuts: cutsCb.checked,
         cutList: lines.length ? cutRows.filter((x) => x.cb.checked && cutsCb.checked).map((x) => x.c) : undefined }));
       toast(lines.length ? 'Stimme wird erzeugt und eingebaut …' : 'KI schreibt den Text und erzeugt die Stimme …'); close(); await refresh(); updateDetail(true); pollActivity(); startPolling();
     } catch (x) { toast(x.message, true); }
   } }, '🎙️ Stimme erzeugen & einbauen');
   const modal = h('div', { class: 'modal sheetmodal', onclick: (e) => { if (e.target === modal) close(); } },
     h('div', { class: 'sheet narrow' }, h('button', { class: 'close', onclick: close, title: 'Schließen' }, '×'), h('h2', {}, '🎙️ Erzählstimme'),
-      h('p', { class: 'hint' }, 'Eine KI-Stimme spricht kurze, fragende Sätze in die Pausen, in denen niemand redet – damit die Leute kommentieren. Dein Original bleibt, es entsteht eine neue Fassung „– mit Stimme“.'),
+      h('p', { class: 'hint' }, 'Eine KI-Stimme kommentiert dein Video: entweder kurze Fragen in die Sprechpausen oder – mit „erzählend“ und Originalton aus – durchgehend wie eine Reporterin, die erzählt, was passiert. Dein Original bleibt, es entsteht eine neue Fassung „– mit Stimme“.'),
       info.why ? h('p', { class: 'err' }, info.why) : null,
       !info.hasKey ? h('p', { class: 'err' }, 'Kein fal.ai-Schlüssel eingetragen (Einstellungen → Titelbilder & Fotos).') : null,
       h('label', {}, 'Stimme'), h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', alignItems: 'center' } }, voiceSel, playBtn),
@@ -1644,6 +1647,7 @@ async function narrDialog(v) {
       h('label', { class: 'check' }, cutsCb, '✂️ harte Schnitte erlauben (KI schneidet langweilige Stellen raus)'),
       h('label', {}, 'Originalton (Spiel, Mikro, Hintergrund)'), origSel,
       h('p', { class: 'hint' }, 'Stören Geräusche im Hintergrund (z. B. Kinder), „leise“ oder „aus“ wählen. Bei „aus“ bleibt nur die Erzählstimme plus Musik.'),
+      h('label', {}, 'Was passiert im Video? (Namen, Firma, Produkt – damit die Stimme richtig erzählt)'), context,
       h('label', {}, 'Wunsch an die KI'), wish,
       h('div', { class: 'row', style: { marginTop: '10px', gap: '8px', flexWrap: 'wrap' } }, genBtn),
       rowsBox, cutsBox, note,
@@ -2145,6 +2149,7 @@ async function renderSettings() {
     const nAmount = h('select', {}, Object.entries(NI.amounts).map(([k, n]) => h('option', { value: k, selected: (p.narrAmount || 'mittel') === k }, n)));
     const nName = h('input', { value: p.narrName || '', placeholder: 'leer = neutral (kein Name)' });
     const nCompany = h('input', { value: p.narrCompany || '', placeholder: 'leer = keine Firma nennen' });
+    const nContext = h('input', { value: p.narrContext || '', placeholder: 'Vorgabe für „Was passiert im Video?“, z. B. „Werkstatt von 3dbymicha, Druck auf Textil und Leder“' });
     const nMusic = h('input', { type: 'checkbox', checked: p.narrMusic !== false });
     const nCaps = h('input', { type: 'checkbox', checked: p.narrCaptions !== false });
     const nAuto = h('input', { type: 'checkbox', checked: !!p.narrAuto });
@@ -2156,7 +2161,7 @@ async function renderSettings() {
       keywords: kw.value, aiStyle: style.value, category: cat.value, tags: tags.value, footer: footer.value,
       musicStyle: mStyle.value, musicMood: mMood.value, clipHints: clipHints.value, shorts: chShorts.value === '' ? null : Number(chShorts.value),
       hookStyle: hookSel.value, tempo: tempoSel.value, hookHint: hookHint.value, fxLevel: fxSel.value, fxImages: fxImg.checked, coverFrame: coverSel.value, captionStyle: capSel.value, hookLook: lookSel.value,
-      ...(nVoice.value ? { narrVoice: nVoice.value } : {}), narrStyle: nStyle.value, narrAmount: nAmount.value, narrName: nName.value, narrCompany: nCompany.value,
+      ...(nVoice.value ? { narrVoice: nVoice.value } : {}), narrStyle: nStyle.value, narrAmount: nAmount.value, narrName: nName.value, narrCompany: nCompany.value, narrContext: nContext.value,
       narrMusic: nMusic.checked, narrCaptions: nCaps.checked, narrAuto: nAuto.checked, narrCuts: nCuts.checked, narrOrig: nOrig.value,
       ...(isPro(p) ? { music: proMusic.checked } : {}) }), 'Kanal gespeichert.');
 
@@ -2230,6 +2235,7 @@ async function renderSettings() {
         h('div', { class: 'two' }, h('div', {}, h('label', {}, 'Stimme'), h('div', { class: 'row', style: { gap: '6px', alignItems: 'center' } }, nVoice, nPlay)), h('div', {}, h('label', {}, 'Stil'), nStyle)),
         h('div', { class: 'two' }, h('div', {}, h('label', {}, 'Wie viel'), nAmount), h('div', {}, h('label', {}, 'Originalton'), nOrig)),
         h('div', { class: 'two' }, h('div', {}, h('label', {}, 'So darf sie dich nennen'), nName), h('div', {}, h('label', {}, 'Firma / Marke'), nCompany)),
+        h('label', {}, 'Worum geht es meistens? (Vorgabe für die Erzählstimme)'), nContext,
         h('label', { class: 'check' }, nMusic, 'Musik dazu, wenn das Video noch keine hat'),
         h('label', { class: 'check' }, nCaps, 'Untertitel für die Stimme (Shorts)'),
         h('label', { class: 'check' }, nCuts, '✂️ harte Schnitte erlauben'),

@@ -22,9 +22,9 @@ export const VOICES = [
   ...[['Casual_Guy', 'Lockerer Mann'], ['Deep_Voice_Man', 'Tiefe Männerstimme'], ['Patient_Man', 'Ruhiger Mann'], ['Determined_Man', 'Entschlossener Mann']]
     .map(([v, n]) => ({ id: 'minimax:' + v, provider: 'minimax', voice: v, name: n, gender: 'm' })),
 ];
-export const STYLES = { fragend: 'fragend & mitreißend', witzig: 'witzig & frech', ruhig: 'ruhig & erklärend' };
+export const STYLES = { erzaehler: 'erzählend (beschreibt, was passiert, + Fragen)', fragend: 'fragend & mitreißend', witzig: 'witzig & frech', ruhig: 'ruhig & erklärend' };
 export const ORIG = { voll: 'voll (unter der Stimme leiser)', leise: 'leise (−14 dB, z. B. Lärm/Kinder im Hintergrund)', aus: 'aus (nur Stimme + Musik)' };
-export const AMOUNTS = { wenig: 'nur Anfang + Ende', mittel: 'Anfang, ab und zu, Ende', viel: 'oft (in fast jeder Pause)' };
+export const AMOUNTS = { wenig: 'nur Anfang + Ende', mittel: 'Anfang, ab und zu, Ende', viel: 'oft (in fast jeder Pause)', durchgehend: 'fast durchgehend (am besten mit Originalton aus)' };
 // Stimmung je Satz → ElevenLabs-Audio-Tag bzw. MiniMax-Emotion
 export const MOODS = { neugierig: ['curious', 'neutral'], aufgeregt: ['excited', 'happy'], lachend: ['laughing', 'happy'], ueberrascht: ['surprised', 'surprised'],
   ruhig: ['calm', 'neutral'], fluesternd: ['whispering', 'neutral'] };
@@ -44,6 +44,7 @@ export function defaultsFor(profile) {
     orig: ORIG[profile?.narrOrig] ? profile.narrOrig : 'voll',
     name: profile?.narrName || '',
     company: profile?.narrCompany || '',
+    context: profile?.narrContext || '',
     auto: !!profile?.narrAuto,
   };
 }

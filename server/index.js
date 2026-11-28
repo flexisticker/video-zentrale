@@ -637,6 +637,8 @@ async function api(req, res, url) {
       for (const k of ['style', 'amount']) if (b[k]) opts[k] = String(b[k]);
       if (b.wish) opts.wish = String(b.wish).slice(0, 300);
       if (typeof b.cuts === 'boolean') opts.cuts = b.cuts;
+      if (typeof b.context === 'string') opts.context = b.context.slice(0, 400);
+      if (['voll', 'leise', 'aus'].includes(b.orig)) opts.orig = b.orig;
       try {
         const r = await autocut.narrationScript(v, opts);
         const chars = r.lines.reduce((x, l) => x + l.text.length, 0);

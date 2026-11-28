@@ -1492,6 +1492,16 @@ function speechGaps(words, duration) {
   return gaps.map((g, i) => ({ ...g, i: i + 1, chars: Math.max(20, Math.min(220, Math.floor((g.to - g.from) * 14))) })).filter((g) => g.to - g.from >= 0.8);
 }
 
+// Durchgehend erzählen (Originalton aus bzw. „fast durchgehend“): das ganze Video in Abschnitte teilen, die Stimme darf jederzeit sprechen
+function talkSlots(duration) {
+  const len = Math.max(5, duration / 60);
+  const out = [];
+  for (let a = 0.2; a < duration - 1.5; a += len) out.push({ from: a, to: Math.min(duration - 0.1, a + len - 0.3) });
+  // der letzte Abschnitt braucht Platz für die Schlussfrage
+  if (out.length > 1 && out[out.length - 1].to - out[out.length - 1].from < 4.5) { const l = out.pop(); out[out.length - 1].to = l.to; }
+  return out.map((g, i) => ({ ...g, i: i + 1, chars: Math.max(30, Math.min(260, Math.floor((g.to - g.from) * 13))) }));
+}
+
 // Text schreiben lassen → Sätze mit Zeitpunkt (Sekunde in der fertigen Fassung)
 export async function narrationScript(out, opts = {}, onStep) {
   const profile = profiles.effective(out);
@@ -1499,14 +1509,28 @@ export async function narrationScript(out, opts = {}, onStep) {
   const file = lib.fileOf(out);
   const duration = out.duration || (await probeVideoLen(file));
   const words = await outputWords(out, onStep);
-  const gaps = speechGaps(words, duration);
+  const talk = o.orig === 'aus' || o.amount === 'durchgehend';
+  const gaps = talk ? talkSlots(duration) : speechGaps(words, duration);
+  // Bilder aus dem Video, damit die KI beschreiben kann, was passiert (Kontaktbögen mit Sekunde)
+  const sheets = [];
+  onStep?.('Bilder ansehen');
+  const nSheets = duration > 240 ? 3 : duration > 70 ? 2 : 1;
+  const vert = (out.height || 0) > (out.width || 0) || out.source?.kind === 'short';
+  for (let k = 0; k < nSheets; k++) {
+    const a = (duration / nSheets) * k, b = (duration / nSheets) * (k + 1);
+    const f = path.join(TMP, `${out.id}-stimme-bogen-${k}.jpg`);
+    fs.mkdirSync(TMP, { recursive: true });
+    try { if (await vision.contactSheet(file, a, b, f, { cols: 4, rows: 3, vertical: vert })) sheets.push(f); } catch { /* ohne Bild weiter */ }
+  }
   const lines = [];
   let line = [], t0 = null;
   for (const w of words) { if (t0 == null) t0 = w.s; line.push(w.t); if (/[.!?…]$/.test(w.t) || line.length >= 12) { lines.push(`${t0.toFixed(1)}: ${line.join(' ')}`); line = []; t0 = null; } }
   if (line.length) lines.push(`${t0.toFixed(1)}: ${line.join(' ')}`);
   onStep?.('Text schreiben');
   const r = await ai.forVideo(out.id, () => ai.narrationScript({ kind: out.source?.kind || 'short', duration, transcript: lines.join('\n').slice(0, 30000), gaps,
-    title: out.title || out.file, summary: out.ai?.summary || '', profile, style: o.style, amount: o.amount, name: o.name, company: o.company, wish: o.wish || '', cuts: o.cuts !== false }));
+    title: out.title || out.file, summary: out.ai?.summary || '', profile, style: o.style, amount: o.amount, name: o.name, company: o.company, wish: o.wish || '', cuts: o.cuts !== false,
+    context: o.context || '', talk, origOff: o.orig === 'aus', sheets }))
+    .finally(() => { for (const f of sheets) fs.rmSync(f, { force: true }); });
   const res = r.lines.map((x) => { const g = gaps.find((y) => y.i === x.gap); return { at: Math.round(g.from * 10) / 10, text: x.text, mood: x.mood, max: g.chars }; })
     .sort((a, b) => a.at - b.at);
   // Abschluss ist immer eine Frage an die Zuschauer (Wunsch Kunde): fehlt sie, kommt eine passende Standardfrage in die letzte Pause
@@ -1553,6 +1577,7 @@ export function enqueueNarration(v, body = {}) {
   if (narr.ORIG[body.orig]) opts.orig = body.orig;
   for (const k of ['music', 'captions', 'cuts']) if (typeof body[k] === 'boolean') opts[k] = body[k];
   if (body.wish) opts.wish = clean(body.wish);
+  if (typeof body.context === 'string') opts.context = clean(body.context);
   const cuts = Array.isArray(body.cutList) ? body.cutList.map((c) => ({ from: Number(c.from), to: Number(c.to), why: clean(c.why) }))
     .filter((c) => Number.isFinite(c.from) && Number.isFinite(c.to) && c.to - c.from >= 0.3).slice(0, 60) : null;
   v.narr = { state: 'queued', step: '', progress: 0, error: '', at: new Date().toISOString(), lines, cuts, opts };

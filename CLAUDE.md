@@ -512,6 +512,11 @@ selbst in YouTube Studio), TikTok = **Entwurf** im Posteingang (Kunde postet in 
   Getestet (Mock): ElevenLabs/MiniMax, 80-s-Langfassung mit 2 Schnitten → 72 s + Original aus (nur Musik), Short mit Original leise (−13,5 dB), Guthaben leer, Dialog 1300/390 px.
   **Nicht getestet:** echte fal-Stimmen (Aussprache Deutsch, Audio-Tags), echte KI-Texte/Schnittvorschläge (Mock-Ollama liefert Minimal-Antworten), Kinder im Hintergrund bei „leise“
   (Stimme im Original wird mit leiser – echte Trennung ginge nur per Demucs auf dem PC, nicht gebaut).
+- 1.38.0 (28.11.2026): Kunde: mit KI-Stimme „mehr reden, erzählen, nicht nur Fragen“ („hier ist Nadine von Fleggadruck gerade dabei, einen Halfter zu bedrucken – ob das gut geht?“).
+  Stil `erzaehler`, Menge `durchgehend`; bei Originalton aus oder durchgehend → `talkSlots()` (ganzes Video in ~5-s-Abschnitte, ≥ duration/60, letzter ≥ 4,5 s für die Schlussfrage)
+  statt Sprechpausen, Prompt „ERZÄHLE durchgehend … nicht nur Fragen“, Originalton aus = darf Gesagtes nacherzählen. Kontaktbögen 4×3 (1–3 je Länge, `vision.contactSheet`) als Bilder
+  an `ai.narrationScript` (Aufgabe texte, vision nice → Textmodelle ohne Bild), effort medium. `opts.context` („Was passiert im Video?“, Dialog + Profil `narrContext`) mit Namen/Begriffen.
+  UI: Originalton aus → Stil erzählend + Menge durchgehend. Mock-Ollama: `MOCK_OLLAMA_TEXT=1` legt den Prompt ins `/api/log`. **Nicht getestet:** echte KI-Erzählqualität mit Bildern.
 - **Regel (Kundenvorgabe 28.11.2026):** Alles in den Videos muss **gewerblich nutzbar** sein (Twitch-Bits = gewerblich). Schriften (OFL/Apache), Noto-Emoji (Apache 2.0) ok;
   KI-Musik/Sounds über fal (Sonilo): Recht hängt laut Sonilo vom Konto-Tarif ab – im Zweifel Herkunft/Lizenz festhalten. Eigene Musik (Epidemic) = Tarif des Kunden.
   Neue Effekte/Sounds/Musik nur aus gewerblich nutzbaren Quellen oder per fal erzeugen.

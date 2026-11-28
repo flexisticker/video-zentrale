@@ -718,10 +718,12 @@ export async function rewriteTexts({ hook, items, transcript, title, wish, profi
 }
 
 // Erzählstimme: kurze Sätze für eine KI-Stimme in die Sprechpausen eines fertigen Videos (Shorts, Lang- und Kurzfassung)
-export async function narrationScript({ kind, duration, transcript, gaps, title, summary, profile, style = 'fragend', amount = 'mittel', name = '', company = '', wish = '', cuts = true }) {
+export async function narrationScript({ kind, duration, transcript, gaps, title, summary, profile, style = 'fragend', amount = 'mittel', name = '', company = '', wish = '', cuts = true,
+  context = '', talk = false, origOff = false, sheets = [] }) {
   const MOODS = ['neugierig', 'aufgeregt', 'lachend', 'ueberrascht', 'ruhig', 'fluesternd'];
   const per = { wenig: 0, mittel: kind === 'short' ? 15 : 60, viel: kind === 'short' ? 8 : 25 }[amount] ?? 15;
-  const want = Math.max(2, Math.min(kind === 'short' ? 7 : 40, 2 + (per ? Math.floor(duration / per) : 0)));
+  const want = talk ? Math.max(2, Math.round(gaps.length * (amount === 'wenig' ? 0.3 : amount === 'mittel' ? 0.55 : 0.85)))
+    : Math.max(2, Math.min(kind === 'short' ? 7 : 40, 2 + (per ? Math.floor(duration / per) : 0)));
   const schema = { type: 'object', additionalProperties: false, required: ['lines'], properties: {
     lines: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['gap', 'text', 'mood'], properties: {
       gap: { type: 'integer', enum: gaps.length ? gaps.map((g) => g.i) : [0], description: 'Nummer der Sprechpause, in der der Satz gesprochen wird' },
@@ -730,27 +732,35 @@ export async function narrationScript({ kind, duration, transcript, gaps, title,
     cuts: { type: 'array', description: 'harte Schnitte: Stellen, die aus dem Video herausfliegen (Sekunden im jetzigen Video)', items: { type: 'object', additionalProperties: false,
       required: ['from', 'to', 'why'], properties: { from: { type: 'number' }, to: { type: 'number' }, why: { type: 'string', description: 'kurz, Deutsch' } } } } } };
   if (cuts) schema.required = ['lines', 'cuts']; else delete schema.properties.cuts;
-  const styleText = { fragend: 'fragend und mitreißend: stellt den Zuschauern Fragen („Was glaubt ihr …?“, „Hättet ihr das geschafft?“), damit sie kommentieren',
+  const styleText = { erzaehler: 'erzählend wie eine Reporterin/ein Moderator: beschreibt lebendig, was gerade passiert, wer was macht und worauf es ankommt, baut Spannung auf („Ob das gut geht?“) und stellt zwischendurch Fragen an die Zuschauer',
+    fragend: 'fragend und mitreißend: stellt den Zuschauern Fragen („Was glaubt ihr …?“, „Hättet ihr das geschafft?“), damit sie kommentieren',
     witzig: 'witzig und frech, wie ein Kumpel, der mitguckt – mit Fragen an die Zuschauer', ruhig: 'ruhig und erklärend, freundlich, mit einer Frage an die Zuschauer am Ende' }[style] || style;
   const text = [
     'Du schreibst den Text für eine Erzählstimme (Off-Sprecher) über einem fertigen Video. Sprache: Deutsch, Social-Media-Ton, kurze Sätze.',
     `Art: ${kind === 'short' ? 'Short (Hochformat, ' : kind === 'long' ? 'Langfassung (' : 'Kurzfassung ('}${Math.round(duration)} s). Kanal: ${profile?.name || ''}. ${profile?.aiStyle || ''}`,
     `Stil: ${styleText}. Ziel: Interaktion – die Leute sollen antworten, kommentieren, abstimmen.`,
-    `Etwa ${want} Sätze: einer ganz am Anfang (neugierig machen, Frage), ${amount === 'wenig' ? 'keiner dazwischen' : 'einige an spannenden Stellen dazwischen'}, einer am Ende (Frage + Aufforderung zum Kommentieren).`,
+    talk ? `Etwa ${want} Sätze (ruhig auch 2 kurze Sätze in einem Abschnitt): ERZÄHLE durchgehend – stell die Situation am Anfang vor (wer, was, wo), beschreibe, was gerade passiert und was als Nächstes kommt, erkläre kurz Kniffe/Details, die man im Bild sieht, baue Spannung auf und stelle zwischendurch Fragen. Nicht nur Fragen aneinanderreihen!`
+      : `Etwa ${want} Sätze: einer ganz am Anfang (neugierig machen, Frage), ${amount === 'wenig' ? 'keiner dazwischen' : 'einige an spannenden Stellen dazwischen'}, einer am Ende (Frage + Aufforderung zum Kommentieren).`,
+    context ? `WICHTIG – das passiert im Video (vom Creator, nutze diese Namen/Begriffe genau so): ${context}` : '',
     name ? `Die Person im Video heißt „${name}“ – du darfst sie so nennen, aber nicht in jedem Satz.` : 'Nenne die Person im Video NIE beim Namen – bleib neutral („er“, „der Streamer“, „hier“ oder ganz ohne).',
     company ? `Firma/Marke: „${company}“ – höchstens einmal nennen, nur wenn es natürlich passt (z. B. am Ende).` : 'Nenne keine Firma und keinen Kanalnamen.',
-    'Regeln: Der Sprecher redet NUR in den Sprechpausen (Liste unten), nie über die Person im Video. Jeder Satz muss in seine Pause passen (Zeichenzahl beachten).',
-    'Erzähle nichts nach, was man ohnehin hört – kommentiere, frage, baue Spannung auf. Keine erfundenen Fakten, keine Hashtags, keine Emojis, kein „Abonniert“-Betteln mehr als einmal.',
-    'Stimmung je Satz (mood) passend wählen. Pro Pause höchstens ein Satz.',
+    talk ? `Regeln: Die Abschnitte unten decken das ganze Video ab; jeder Text muss in seinen Abschnitt passen (Zeichenzahl beachten), höchstens ein Text je Abschnitt, nicht jeder Abschnitt braucht Text.${origOff ? ' Der Originalton ist AUS – die Zuschauer hören nur dich (und Musik). Was im Video gesagt wird, darfst du sinngemäß nacherzählen.' : ' Der Originalton läuft leiser darunter weiter.'}`
+      : 'Regeln: Der Sprecher redet NUR in den Sprechpausen (Liste unten), nie über die Person im Video. Jeder Satz muss in seine Pause passen (Zeichenzahl beachten).',
+    talk ? 'Beschreibe nur, was man sieht oder was im Gesagten/Kontext steht – keine erfundenen Namen, Zahlen oder Fakten. Keine Hashtags, keine Emojis, kein „Abonniert“-Betteln mehr als einmal.'
+      : 'Erzähle nichts nach, was man ohnehin hört – kommentiere, frage, baue Spannung auf. Keine erfundenen Fakten, keine Hashtags, keine Emojis, kein „Abonniert“-Betteln mehr als einmal.',
+    sheets.length ? `Dazu ${sheets.length > 1 ? sheets.length + ' Bildbögen' : 'ein Bildbogen'} aus dem Video (Sekunde oben links in jedem Bild) – daran siehst du, was wann passiert.` : '',
+    talk ? 'Stimmung je Text (mood) passend wählen.' : 'Stimmung je Satz (mood) passend wählen. Pro Pause höchstens ein Satz.',
     `PFLICHT: Der letzte Satz steht in der letzten Pause (Nummer ${gaps.length ? gaps[gaps.length - 1].i : 0}) und ist eine konkrete, leicht zu beantwortende Frage an die Zuschauer, auf die man gerne antwortet – zum Inhalt dieses Videos (Meinung, Tipp, eigene Erfahrung, „Was hättet ihr gemacht?“, „Team A oder Team B?“), dazu kurz „Schreibt's in die Kommentare!“. Keine Ja/Nein-Langweiler-Frage.`,
     cuts ? `Sei kreativ: Du darfst harte Schnitte setzen (cuts) – langweilige Stellen, Wiederholungen, Leerlauf, lange Pausen ohne Action raus, Jump Cuts für Tempo, Spannung durch einen Schnitt direkt vor der Auflösung. Regeln: insgesamt höchstens ${Math.round(duration * 0.25)} s, jeder Schnitt mindestens 0,5 s, nie mitten in einem Satz (Satzzeiten unten beachten), nicht in den ersten 1,5 s und nicht in den letzten 3 s. Lieber wenige gute Schnitte als viele. Die Zeiten der Sätze (Pausen) beziehen sich auf das Video VOR den Schnitten.` : '',
     wish ? `Wunsch des Creators: ${wish}` : '',
     '', `Titel: ${title || '–'}`, summary ? `Worum es geht: ${summary}` : '',
-    '', 'Sprechpausen (Nummer | von–bis Sekunde | höchstens Zeichen):',
+    '', talk ? 'Abschnitte (Nummer | von–bis Sekunde | höchstens Zeichen):' : 'Sprechpausen (Nummer | von–bis Sekunde | höchstens Zeichen):',
     gaps.map((g) => `${g.i} | ${g.from.toFixed(1)}–${g.to.toFixed(1)} s | ${g.chars}`).join('\n') || '(keine)',
     '', 'Gesprochenes im Video (Sekunde: Text):', transcript || '(kein Text erkannt – orientiere dich am Titel)',
   ].filter((l) => l !== '').join('\n');
-  const r = await ask('texte', [{ type: 'text', text }], schema, { effort: 'low', maxTokens: 6000 });
+  const content = [{ type: 'text', text }];
+  for (const f of sheets) { try { content.push(vision.asImage(f)); } catch { /* Bild fehlt */ } }
+  const r = await ask('texte', content, schema, { effort: talk ? 'medium' : 'low', maxTokens: 8000 });
   const lines = (Array.isArray(r.out?.lines) ? r.out.lines : [])
     .filter((x) => gaps.some((g) => g.i === x.gap) && String(x.text || '').trim())
     .map((x) => ({ gap: x.gap, text: String(x.text).replace(/\s+/g, ' ').trim().slice(0, 300), mood: MOODS.includes(x.mood) ? x.mood : 'neugierig' }));

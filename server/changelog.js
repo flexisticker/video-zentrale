@@ -1,5 +1,11 @@
 // Was ist neu – neueste Version oben. Bei jeder Auslieferung ergänzen (und package.json-Version erhöhen).
 export const CHANGELOG = [
+  { version: '1.38.0', date: '28.11.2026', items: [
+    '🎙️ Erzählstimme kann jetzt richtig erzählen: neuer Stil „erzählend“ und Menge „fast durchgehend“. Die Stimme stellt die Situation vor, beschreibt, was gerade passiert, baut Spannung auf („Ob das gut geht?“) und fragt zwischendurch – nicht mehr nur Fragen.',
+    '🖼 Die KI sieht dafür Bilder aus dem Video (Bildbögen mit Sekunde) und weiß so, was wann passiert.',
+    '✍️ Neues Feld „Was passiert im Video?“ – z. B. „Nadine von Fleggadruck bedruckt einen Halfter“. Namen und Begriffe nimmt die Stimme genau so. Je Kanal als Vorgabe einstellbar.',
+    '🔇 Originalton „aus“ stellt automatisch auf „erzählend / fast durchgehend“ um.',
+  ] },
   { version: '1.37.0', date: '28.11.2026', items: [
     '🎙️ Neu: „Erzählstimme hinzufügen“ bei Shorts, Lang- und Kurzfassungen. Eine KI-Stimme (weiblich oder männlich, über fal – ElevenLabs oder MiniMax) spricht kurze, fragende Sätze in die Pausen, damit die Leute kommentieren. Am Ende kommt immer eine Frage, auf die man gern antwortet. Vorher Text schreiben lassen, ändern, Stimme probehören.',
     '✂️ Die KI darf dabei harte Schnitte setzen (langweilige Stellen raus, nie mitten im Satz) – im Fenster einzeln abwählbar.',
