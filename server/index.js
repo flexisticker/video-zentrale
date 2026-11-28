@@ -14,6 +14,7 @@ import * as jobs from './jobs.js';
 import * as profiles from './profiles.js';
 import * as ai from './ai.js';
 import * as autocut from './autocut.js';
+import * as kdenlive from './kdenlive.js';
 import * as whisper from './whisper.js';
 import * as fx from './cutfx.js';
 import * as thumbs from './thumbs.js';
@@ -371,6 +372,7 @@ async function api(req, res, url) {
       if (v.revise?.state === 'running') server.push({ id: v.id, kind: 'cut', name: name(v), step: '🔁 Überarbeiten: ' + (v.revise.step || 'läuft'), progress: v.revise.progress || 0, waiting: /Rechenhelfer/.test(v.revise.step || '') });
       else if (v.revise?.state === 'queued') queue.cut++;
       if (v.rerender?.state === 'running') server.push({ id: v.id, kind: 'cut', name: name(v), step: '🪞 ' + (v.rerender.reason || 'Neu rechnen') + ': ' + (v.rerender.step || 'läuft'), progress: v.rerender.progress || 0 });
+      if (v.kdenlive?.state === 'running') server.push({ id: v.id, kind: 'cut', name: name(v), step: '🎬 Kdenlive-Projekt: ' + (v.kdenlive.step || 'läuft'), progress: v.kdenlive.progress || 0 });
       else if (v.rerender?.state === 'queued') queue.cut++;
       if (v.ai?.state === 'running') server.push({ id: v.id, kind: 'ai', name: name(v), step: 'KI schreibt Vorschläge' });
       else if (v.ai?.state === 'queued') queue.ai++;
@@ -622,6 +624,11 @@ async function api(req, res, url) {
       v.trash = { from, at: new Date().toISOString() }; saveNow();
       return send(res, 200, publicVideo(v));
     }
+    // Als Kdenlive-Projekt ablegen (Rohvideo-Ausschnitte, Einblendungen, Musik/Sounds auf eigenen Spuren)
+    if (sub === '/kdenlive' && m === 'POST') {
+      try { autocut.enqueueKdenlive(v); } catch (e) { throw new HttpError(409, e.message); }
+      return send(res, 200, publicVideo(v));
+    }
     // Spiegeln (Bild waagerecht; erzeugte Texte bleiben lesbar). children = übrige Videos derselben Aufnahme mitziehen
     if (sub === '/mirror' && m === 'POST') {
       const b = await readJson(req);
@@ -778,6 +785,8 @@ async function api(req, res, url) {
       ai: ai.status(), llm: llm.status(), cloud: cloud.status(), cut: autocut.status(), fal: thumbs.falStatus(), music: music.status(), helper: { waitHours: db().helper.waitHours || 12, mode: db().helper.mode || 'manual', released: helper.released() }, twitch: twitch.status(), stats: { enabled: stats.overview().enabled, lastRun: db().stats?.lastRun || '' },
       profiles: profiles.list().map(profiles.publicProfile), version: VERSION });
   }
+  if (p === '/api/kdenlive' && m === 'GET') return send(res, 200, kdenlive.publicCfg());
+  if (p === '/api/kdenlive' && m === 'POST') return send(res, 200, kdenlive.configure(await readJson(req)));
   if (p === '/api/public-info' && m === 'GET') return send(res, 200, info.cfg());
   if (p === '/api/public-info' && m === 'POST') return send(res, 200, info.configure(await readJson(req)));
   if (p === '/api/settings' && m === 'PUT') {
@@ -1048,4 +1057,5 @@ server.listen(PORT, () => console.log(`${ver.APP_NAME} ${VERSION}${ver.BUILD.bui
 
 scanAll();
 setInterval(() => scanAll().catch((e) => console.error('Scan:', e.message)), 60_000);
+setInterval(() => autocut.kdenliveTick().catch((e) => console.error('Kdenlive:', e.message)), 30_000).unref();
 process.on('SIGTERM', () => { try { saveNow(); } finally { process.exit(0); } });

@@ -1,5 +1,10 @@
 // Was ist neu – neueste Version oben. Bei jeder Auslieferung ergänzen (und package.json-Version erhöhen).
 export const CHANGELOG = [
+  { version: '1.36.0', date: '28.11.2026', items: [
+    '🎬 Neu: „In Kdenlive bearbeiten“ bei jedem Short, jeder Lang- und Kurzfassung. Die Zentrale legt unter videos\\kdenlive\\<Name> ein Kdenlive-Projekt ab, das direkt auf dein Rohvideo zugreift: Spiel und Facecam als eigene Spuren (gleicher Ausschnitt wie in der Zentrale), Untertitel und Einblendungen (Hook-Text, Emojis, Texte) als durchsichtige Ebenen, Ton, Musik und Soundeffekte auf eigenen Tonspuren. Schnitte lassen sich verschieben, verlängern oder zurückholen.',
+    '↩️ Rückweg: Renderst du in Kdenlive ein MP4 in denselben Ordner, übernimmt die Zentrale es nach 1–2 Minuten automatisch für dieses Video – Titel, Beschreibung und Titelbild bleiben.',
+    '⚙️ Einstellungen → 🎬 Kdenlive: einstellen, wie dein PC die Video-Freigabe sieht (Standard \\\\PowerServer\\videos, oder ein Laufwerksbuchstabe).',
+  ] },
   { version: '1.35.2', date: '03.11.2026', items: [
     '🛠️ Langfassung: Scheitert der genaue Schnitt mit „Error reinitializing filters …“, schneidet die Zentrale die Langfassung jetzt im einfachen Verfahren (Abschnitte ohne Neukodieren aneinandergehängt) – du bekommst sie also trotzdem, danach laufen Shorts und Kurzfassung weiter. An den Schnittstellen kann es kurz ruckeln; ein Hinweis steht beim Rohvideo.',
     '📝 Schlägt ein Schnitt fehl, schreibt die Zentrale die komplette ffmpeg-Meldung nach /data/logs/schnitt-fehler-<Video>.txt (auf Unraid: appdata/video-zentrale/logs) und ins Container-Protokoll – damit lässt sich die eigentliche Ursache finden.',

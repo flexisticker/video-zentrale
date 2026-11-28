@@ -477,6 +477,25 @@ selbst in YouTube Studio), TikTok = **Entwurf** im Posteingang (Kunde postet in 
   `/data/logs/schnitt-fehler-<id>.txt` (ffmpeg-Version, Aufruf, Filter, Ausgabe) + 40 Zeilen ins Container-Log (Langfassung, Short, Kurzfassung, Vereinheitlichen).
   Langfassung: bei Fehler im select-Graphen Rückfall auf den Kopier-Weg (`forceCopy`, concat-Demuxer, wie `longCopy`) mit Warnung; nicht bei Teaser/Spiegeln.
   `renderLong` nicht mehr über `withStableSource` (Short/Kurzfassung weiter). Getestet mit Fake-ffmpeg (scheitert bei `-lang.filter`). **Offen:** Protokoll vom Kunden → echte Ursache.
+- 1.36.0 (28.11.2026): **Kdenlive-Projekte** (Kunde nutzt DaVinci Resolve 21.2 **free** → seit 21.1 kein Fernsteuern/MCP mehr in der freien Version; Kunde wechselt auf **Kdenlive**).
+  `server/kdenlive.js`: Projekt im Kdenlive-Dokumentformat **1.04** (Kdenlive ≥ 23 stuft beim Öffnen auf Sequenzen hoch; **keine** `docproperties.uuid` setzen → sonst
+  „invalid sequence clip in Bin“; Haupt-Tractor = letzter `tractorN`), `build({w,h,fps,bin,tracks,links,notes})`, je Spur eigene Clip-Instanzen (`set.test_audio/test_image`),
+  Effekte `fx.transform` (qtblend rect = ganzes Quellbild, Seitenverhältnis bleibt), `fx.crop` (qtcrop, außen durchsichtig), mirror (avfilter.hflip), blur, volume (level dB);
+  `placeRegion()` rechnet Quell-Ausschnitt → Ziel. Pfade `pcPath()` aus `db().kdenlive.pcRoot` (Standard `\\PowerServer\videos` → `//PowerServer/videos/…`).
+  `layout.geometry()` = dieselben Ausschnitte wie `layout.graph` als Zahlen (cropRect/camRect; Lage jetzt mit `evenPos`, vorher konnte y=2 statt 0 rauskommen).
+  autocut: `overlayChain()` aus renderShortRaw herausgelöst (captions/extras/shake/tag wählbar), `runKdenlive` (Warteschlange `{kdenlive}`): Short = Teile wie runRerender,
+  normale Teile als Rohvideo-Clips (Spiel V1, Facecam V2, Ton A1 mit `voiceGain` aus integrierter Lautheit → −14 LUFS), Effekt-Teile (zoom/rev/freeze/speed) als fertige
+  `stueck-N.mp4` (`renderSnippet`), Ebenen `untertitel.mov`/`einblendungen.mov` per Schwarz/Weiß-Differenz-Matte (`renderOverlayLayer`) als **qtrle/argb**
+  (**ProRes 4444 liest MLT als deckend!**), `untertitel.srt`, Musik A2 (`music.levelDb`, geloopt), Sounds A3; Lang-/Kurzfassung: keep/parts + Teaser-Stück, Mirror-Effekt.
+  Nicht im Projekt: Ducking, Wackeln, Reaktion groß, Ton-Blenden der Kurzfassung (Hinweise in `out.kdenlive.notes` + LIESMICH.txt). Vom Kunden gespeichertes Projekt wird beim
+  Neu-Erstellen umbenannt („– alt …“). Rückweg `kdenliveTick()` (index.js alle 30 s): neues MP4 im Projektordner (nicht stueck-/teaser), stabil ≥ 20 s → `replaceFile`,
+  `out.editedIn='kdenlive'`, `importedMtime`. Routen `POST /api/videos/:id/kdenlive`, `GET/POST /api/kdenlive`; UI `kdenliveRow()` im Werkzeug-Kasten, Einstellungen `#s-kdenlive`.
+  Getestet: Kdenlive 23.08 (Ubuntu) unter Xvfb öffnet Short + Langfassung (Screenshot), melt-Render = Zentrale-Render (Bild, Hook, Emoji, Freeze, Länge 26,2 s, Ton −13,9/−14 LUFS),
+  Rückweg übernommen, Oberfläche 1300/390 px. **Nicht getestet:** Kdenlive unter Windows (UNC-Pfad `//PowerServer/…`), neuere Kdenlive-Versionen (25/26), echte Twitch-Aufnahmen.
+  Test-Werkzeug: `apt-get install kdenlive melt xvfb` (melt braucht `xvfb-run` für qtblend); Kdenlive braucht `dbus-run-session`, vor jedem Start `/tmp/kdenlivelock` löschen.
+- **Regel (Kundenvorgabe 28.11.2026):** Alles in den Videos muss **gewerblich nutzbar** sein (Twitch-Bits = gewerblich). Schriften (OFL/Apache), Noto-Emoji (Apache 2.0) ok;
+  KI-Musik/Sounds über fal (Sonilo): Recht hängt laut Sonilo vom Konto-Tarif ab – im Zweifel Herkunft/Lizenz festhalten. Eigene Musik (Epidemic) = Tarif des Kunden.
+  Neue Effekte/Sounds/Musik nur aus gewerblich nutzbaren Quellen oder per fal erzeugen.
 - **TikTok-Prüfung abgelehnt (31.10.2026):** App-Icon (lila/pink Verlauf + Play-Dreieck) „zu leicht mit bekannter Marke verwechselbar“ und
   **„Apps für persönliche oder firmeninterne Nutzung werden nicht freigegeben“** → Production-Freigabe für die Zentrale praktisch ausgeschlossen
   (nicht als öffentliches Produkt ausgeben!). Weiterbetrieb in der **Sandbox**: Inbox-Upload (Posteingang) für die Target Users funktioniert, `tiktok.directPost` aus lassen.

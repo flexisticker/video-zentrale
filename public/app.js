@@ -1208,7 +1208,7 @@ function updateDetail(force) {
   if (v.hasTranscript !== detail.hasTranscript) { detail.hasTranscript = v.hasTranscript; renderTranscript(detail.transcriptBox, v); }
   const revSig = JSON.stringify([v.revise, v.edit, v.revisionOf, v.revisionKept, v.canRevise, v.folder]);
   if (force || revSig !== detail.revSig) { detail.revSig = revSig; renderRevise(detail.reviseBox, v); }
-  const mirSig = JSON.stringify([v.rerender, v.mirror, v.canMirror, v.mirrorSiblings, v.mtime]);
+  const mirSig = JSON.stringify([v.rerender, v.mirror, v.canMirror, v.mirrorSiblings, v.mtime, v.kdenlive]);
   if (force || mirSig !== detail.mirSig) {
     // neu gerechnet → Video neu laden (gleiche Adresse, neue Datei)
     if (detail.mirSig && v.rerender?.state === 'done' && JSON.parse(detail.mirSig)[0]?.state !== 'done') detail.player.src = `/api/videos/${v.id}/file?v=${Math.round(v.mtime || Date.now())}`;
@@ -1504,6 +1504,33 @@ function coverFrameSel(v) {
 }
 
 // 🪞 Spiegeln: Bild waagerecht spiegeln (z. B. gespiegelte Facecam/Schrift). Erzeugte Texte bleiben lesbar.
+function kdenliveRow(v) {
+  const k = v.kdenlive || {};
+  const make = async () => {
+    try { Object.assign(v, await api('POST', `/api/videos/${v.id}/kdenlive`)); toast('Kdenlive-Projekt wird erstellt …'); await refresh(); updateDetail(true); pollActivity(); startPolling(); }
+    catch (x) { toast(x.message, true); }
+  };
+  const row = h('div', { class: 'kdrow', style: { marginBottom: '8px' } });
+  if (k.state === 'queued' || k.state === 'running') {
+    row.append(h('div', { class: 'status' }, '🎬 Kdenlive-Projekt: ' + (k.state === 'queued' ? 'wartet …' : (k.step || 'läuft') + ' …') + (k.progress ? ` ${k.progress} %` : '')),
+      h('div', { class: 'bar-progress' }, h('i', { style: { width: (k.progress || 0) + '%' } })));
+    return row;
+  }
+  const btn = h('button', { class: 'btn small', disabled: v.canMirror !== true, title: v.canMirror === true ? '' : v.canMirror, onclick: make }, k.state === 'done' ? '🎬 Projekt neu erstellen' : '🎬 In Kdenlive bearbeiten');
+  row.append(h('div', { class: 'row', style: { alignItems: 'center', gap: '8px', flexWrap: 'wrap' } }, h('span', { class: 'hint' }, '🎬 Kdenlive'), btn));
+  if (k.state === 'error') row.append(h('p', { class: 'err' }, 'Projekt ging nicht: ' + (k.error || 'unbekannter Fehler')));
+  if (k.state === 'done' && k.project) {
+    row.append(h('p', { class: 'hint' }, 'In Kdenlive öffnen (Datei → Öffnen):'),
+      h('div', { class: 'row', style: { alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 } },
+        h('code', { class: 'kdpath', style: { overflowWrap: 'anywhere', minWidth: 0, flex: '1 1 220px' } }, k.project),
+        h('button', { class: 'btn small', onclick: () => copy(k.project) }, '📋 Pfad kopieren')),
+      h('p', { class: 'hint' }, 'Fertig bearbeitet? In Kdenlive „Rendern“ → als MP4 in denselben Ordner speichern. Die Zentrale übernimmt das Video danach automatisch (Titel, Texte und Titelbild bleiben).'),
+      ...(k.notes || []).map((n) => h('p', { class: 'hint' }, 'ℹ️ ' + n)));
+  }
+  if (k.importedAt) row.append(h('p', { class: 'hint' }, `✂️ In Kdenlive bearbeitete Fassung übernommen (${fmtDate(k.importedAt)})`));
+  return row;
+}
+
 function renderMirror(box, v) {
   const st = v.rerender?.state;
   const kids = [];
@@ -1528,6 +1555,8 @@ function renderMirror(box, v) {
       await refresh(); updateDetail(true); pollActivity(); startPolling();
     } catch (x) { toast(x.message, true); }
   };
+  // Als Kdenlive-Projekt weiterbearbeiten (Rückweg: in Kdenlive in den Projektordner rendern → Zentrale übernimmt)
+  if (['short', 'long', 'summary'].includes(v.source?.kind)) kids.push(kdenliveRow(v));
   // Text-Stil eines Shorts: andere Vorlage wählen → gleicher Schnitt, neu gerechnet
   if (v.source?.kind === 'short' && v.edit?.style && v.canMirror === true) {
     const cur = CAP.styles.find((x) => x.id === v.edit.style);
@@ -2514,6 +2543,14 @@ async function renderSettings() {
         h('li', {}, 'Speichern. Die Zugriffsliste „Nur Heimnetz“ bleibt eingeschaltet – sie gilt weiter für alles außer /info.'),
         h('li', {}, 'Am Handy mit WLAN aus prüfen: ' + infoUrl + ' lädt, ' + location.origin + '/ zeigt weiterhin 403.'),
         h('li', {}, 'Bei TikTok eintragen: Website ' + infoUrl + ', Terms ' + infoUrl + '/nutzungsbedingungen, Privacy ' + infoUrl + '/datenschutz.'))));
+  const kdCfg = await api('GET', '/api/kdenlive').catch(() => ({ pcRoot: '' }));
+  const kdRoot = h('input', { value: kdCfg.pcRoot || '', placeholder: '\\\\PowerServer\\videos' });
+  const kdBox = h('div', { class: 'box' }, h('h3', {}, '🎬 Kdenlive'),
+    h('p', { class: 'hint' }, 'Bei jedem Short, jeder Lang- und Kurzfassung gibt es „🎬 In Kdenlive bearbeiten“. Die Zentrale legt dann unter videos\\kdenlive\\<Name> ein Projekt ab, '
+      + 'das direkt auf dein Rohvideo zugreift. Was du dort als MP4 in denselben Ordner renderst, übernimmt die Zentrale automatisch.'),
+    h('label', {}, 'So sieht dein PC die Video-Freigabe (Ordner mit eingang, rohvideos, geschnitten …)'), kdRoot,
+    h('p', { class: 'hint' }, 'Zum Beispiel \\\\PowerServer\\videos oder – wenn die Freigabe als Laufwerk verbunden ist – V:'),
+    h('div', { class: 'row', style: { marginTop: '10px' } }, h('button', { class: 'btn', onclick: run(() => api('POST', '/api/kdenlive', { pcRoot: kdRoot.value }), 'Gespeichert.') }, 'Speichern')));
   const backupBox = h('div', { class: 'box' }, h('h3', {}, '💾 Sicherung'),
     h('p', { class: 'hint' }, 'Sichert Kanäle, Verbindungen, Schlüssel, alle Einstellungen, Videodaten (Titel, Texte, Status), deine Fotos und Transkripte. Die Videos selbst und die Musik liegen auf dem Server-Array und sind nicht enthalten.'),
     !bk ? h('p', { class: 'err' }, 'Sicherungen konnten nicht geladen werden.') : null,
@@ -2614,8 +2651,8 @@ async function renderSettings() {
             onclick: run(async () => { await api('POST', '/api/org/undo', { index: i }); await refresh(); }, 'Rückgängig gemacht.') }, '↶ Rückgängig'))))) : null,
     ] : null);
   const jumps = [['s-kanaele', 'Kanäle'], ['s-claude', 'KI & Claude'], ['s-cloud', 'KI-Anbieter'], ['s-lokal', 'Lokale KI'], ['s-schnitt', 'Schnitt'], ['s-twitch', 'Twitch'], ['s-zahlen', 'Zahlen'], ['s-musik', 'Musik'], ['s-sfx', 'Sounds'], ['s-guthaben', 'Guthaben'], ['s-ordnung', 'Ordnung'], ['s-bilder', 'Titelbilder'],
-    ['s-helfer', 'Rechenhelfer'], ['s-google', 'YouTube-App'], ['s-tiktok', 'TikTok-App'], ['s-info', 'Info-Seite'], ['s-sicherung', 'Sicherung'], ['s-allgemein', 'Allgemein']];
-  [[claudeBox, 's-claude'], [cloudBox, 's-cloud'], [llmBox, 's-lokal'], [cutBox, 's-schnitt'], [twitchBox, 's-twitch'], [statsBox, 's-zahlen'], [musicBox, 's-musik'], [sfxBox, 's-sfx'], [creditBox, 's-guthaben'], [orgBox, 's-ordnung'], [thumbBox, 's-bilder'], [helperBox, 's-helfer'], [googleBox, 's-google'],
+    ['s-kdenlive', 'Kdenlive'], ['s-helfer', 'Rechenhelfer'], ['s-google', 'YouTube-App'], ['s-tiktok', 'TikTok-App'], ['s-info', 'Info-Seite'], ['s-sicherung', 'Sicherung'], ['s-allgemein', 'Allgemein']];
+  [[claudeBox, 's-claude'], [cloudBox, 's-cloud'], [llmBox, 's-lokal'], [cutBox, 's-schnitt'], [twitchBox, 's-twitch'], [statsBox, 's-zahlen'], [musicBox, 's-musik'], [sfxBox, 's-sfx'], [creditBox, 's-guthaben'], [orgBox, 's-ordnung'], [thumbBox, 's-bilder'], [kdBox, 's-kdenlive'], [helperBox, 's-helfer'], [googleBox, 's-google'],
     [tiktokBox, 's-tiktok'], [infoBox, 's-info'], [backupBox, 's-sicherung'], [account, 's-allgemein']].forEach(([el, id]) => { el.id = id; el.style.scrollMarginTop = '110px'; });
   const jumpBar = h('div', { class: 'setjump' }, jumps.map(([id, label]) => h('button', { class: 'btn small', onclick: () => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, label)));
   mainEl.replaceChildren(jumpBar,
@@ -2624,7 +2661,7 @@ async function renderSettings() {
       h('button', { class: 'btn small', onclick: () => { const n = prompt('Name des neuen Kanals:'); if (n) run(() => api('POST', '/api/profiles', { name: n }), 'Kanal angelegt.')(); } }, '+ Kanal')),
     h('div', { class: 'settings' }, st.profiles.map(channelBox)),
     h('h2', { class: 'h2', style: { marginTop: '24px' } }, 'Apps & Zugang'),
-    h('div', { class: 'settings' }, claudeBox, cloudBox, llmBox, cutBox, twitchBox, statsBox, musicBox, sfxBox, creditBox, orgBox, thumbBox, helperBox, googleBox, tiktokBox, infoBox, backupBox, account));
+    h('div', { class: 'settings' }, claudeBox, cloudBox, llmBox, cutBox, twitchBox, statsBox, musicBox, sfxBox, creditBox, orgBox, thumbBox, kdBox, helperBox, googleBox, tiktokBox, infoBox, backupBox, account));
 }
 
 start();

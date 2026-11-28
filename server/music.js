@@ -24,6 +24,8 @@ export const DUCK = {
   stark: { threshold: 0.02, ratio: 8, attack: 20, release: 400, knee: 2.8 },
 };
 const musicLufs = () => { const c = cfg(); return Number.isFinite(c.lufs) ? c.lufs : (LEVELS[c.level] ?? -30); };
+// feste Verstärkung (dB) eines Titels wie in mixGraph – für Schnittprogramm-Projekte (dort ohne Absenkung unter der Stimme)
+export const levelDb = (track, hasVoice) => (Number.isFinite(track?.lufs) ? (hasVoice ? musicLufs() : -16) - track.lufs : 0);
 const PRICE_PER_S = 0.0025; // sonilo/v1.1/text-to-music, $ je Sekunde (mind. 10 s), Stand 11.10.2026
 
 const cfg = () => db().music;

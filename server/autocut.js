@@ -25,6 +25,7 @@ import * as trailer from './trailer.js';
 import * as analyse from './analyse.js';
 import * as helper from './helper.js';
 import * as facecam from './facecam.js';
+import * as kd from './kdenlive.js';
 
 // Schnitt wartet auf die PC-Analyse (Grafikkarte noch nicht freigegeben) → später erneut versuchen
 class WaitForPc extends Error {}
@@ -444,6 +445,68 @@ function camSwitchExpr(parts, at) {
 
 // Short im Hochformat: Bildmitte oder Facecam oben + Spiel unten, animierte Untertitel, Grafikkarte wenn vorhanden.
 // s.parts = Abschnitte der Quelle (Hook-Vorschau, Zurückspulen, Tempo-Schnitte – siehe cutfx.js); ohne parts am Stück.
+// Einblendungen eines Shorts (Untertitel, Hook-Text, Effekt-Texte, Emojis/Sticker, Blitz, Wackeln) auf ein Bild legen.
+// captions/extras wählen aus, was dazukommt (Kdenlive-Export rechnet Untertitel und übrige Einblendungen als eigene Ebenen).
+function overlayChain({ v, s, W, H, seam, useCam, pro, words, parts, c, last, firstFx, captions = true, extras = true, shake = true, tag = '' }) {
+  const tmpFiles = [];
+  let graph = '';
+  const clipWords = fx.mapWords(words, parts);
+  if (captions && (pro ? c.linkedin?.captions !== false : c.captions?.enabled) && clipWords.length) {
+    const ass = path.join(TMP, `${v.id}-s${Math.round(s.start)}.ass`);
+    fs.writeFileSync(ass, pro ? buildCalmAss(clipWords, { width: W, height: H })
+      : buildStyledAss(clipWords, { style: s.style || 'klassik', emph: s.emph || [], color: c.captions.color, posY: useCam ? 0.74 : 0.7 }));
+    tmpFiles.push(ass);
+    graph += `;[${last}]ass=${ass}:fontsdir=${FONTS}[${tag}cap]`; last = tag + 'cap';
+  }
+  // Hook-Text nie über das Gesicht: bei Facecam-Layout an die Naht darunter
+  const hookAss = s.hook?.text && c.hookText !== false ? buildHookAss(fx.tidyText(s.hook.text, 60), { until: fx.hookTextUntil(parts, s.hook), width: W, height: H, pro, color: c.captions?.color,
+    top: seam ? seam + 24 : null, look: s.hookLook || 'kasten', style: s.style || '' }) : '';
+  if (hookAss && extras) {
+    const f = path.join(TMP, `${v.id}-h${Math.round(s.start)}.ass`);
+    fs.writeFileSync(f, hookAss); tmpFiles.push(f);
+    graph += `;[${last}]ass=${f}:fontsdir=${FONTS}[${tag}hk]`; last = tag + 'hk';
+  }
+  // Effekte (Emojis, Blitz, Wackeln, Texte, Sticker, Sounds) – Zeiten schon im fertigen Short (cutfx.applyFx)
+  // (Reaktion groß = „cam“ steckt schon im Bildaufbau)
+  const fxIn = [];
+  const events = extras ? s.events || [] : [];
+  const shakes = events.filter((e) => e.kind === 'shake');
+  if (shake && shakes.length) {
+    const wob = (k) => shakes.map((e) => `if(between(t,${e.t.toFixed(2)},${(e.t + 0.45).toFixed(2)}),24*${k}(t*75)*(1-(t-${e.t.toFixed(2)})/0.45),0)`).join('+');
+    graph += `;[${last}]crop=w=iw-56:h=ih-56:x='28+${wob('sin')}':y='28+${wob('cos')}',scale=${W}:${H},setsar=1[${tag}shk]`; last = tag + 'shk';
+  }
+  const texts = fx.uniqueTexts(events.filter((e) => e.text && ['freeze', 'replay', 'text'].includes(e.kind))
+    .map((e) => ({ t: e.t, dur: Math.min(1.5, e.dur || 1.1), text: fx.tidyText(e.text) })), s.hook?.text || '');
+  const fxAss = buildFxAss(texts, { width: W, height: H, color: c.captions?.color, style: s.style || '' });
+  if (fxAss && extras) {
+    const f = path.join(TMP, `${v.id}-fx${Math.round(s.start)}.ass`);
+    fs.writeFileSync(f, fxAss); tmpFiles.push(f);
+    graph += `;[${last}]ass=${f}:fontsdir=${FONTS}[${tag}fxt]`; last = tag + 'fxt';
+  }
+  let k = 0;
+  for (const e of events) {
+    if (e.kind === 'flash') {
+      graph += `;color=c=white:s=${W}x${H}:r=30:d=0.35,format=rgba,fade=t=out:st=0:d=0.35:alpha=1,setpts=PTS-STARTPTS+${e.t.toFixed(3)}/TB[${tag}fl${k}]`
+        + `;[${last}][${tag}fl${k}]overlay=enable='between(t,${e.t.toFixed(3)},${(e.t + 0.35).toFixed(3)})':eof_action=pass[${tag}o${k}]`;
+      last = tag + 'o' + k++; continue;
+    }
+    const img = e.kind === 'emoji' ? fx.emojiFile(e.emoji) : e.kind === 'sticker' ? e.stickerFile : null;
+    if (!img) continue;
+    const D = e.dur || (e.kind === 'sticker' ? 1.6 : 1.4);
+    const S = Math.round(W * (e.big ? 0.36 : e.kind === 'sticker' ? 0.46 : 0.26) / 2) * 2;
+    let [px, py] = fx.POSITIONS[e.pos] || fx.POSITIONS.mitte;
+    if (seam && py * H < seam + S / 2) py = (seam + S / 2 + 20) / H;   // Emojis nicht übers Gesicht
+    const idx = firstFx + fxIn.length;
+    fxIn.push({ img, D });
+    graph += `;[${idx}:v]format=rgba,scale=256:256:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,`
+      + `zoompan=z='if(lt(on,5),1+on*0.25,if(lt(on,10),2.25-(on-5)*0.05,2))':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=${S}x${S}:fps=30,format=rgba,`
+      + `rotate=a='0.16*sin(t*14)*exp(-t*3)':c=0x00000000,fade=t=out:st=${Math.max(0.2, D - 0.3).toFixed(2)}:d=0.3:alpha=1,setpts=PTS-STARTPTS+${e.t.toFixed(3)}/TB[${tag}em${k}]`
+      + `;[${last}][${tag}em${k}]overlay=x=${Math.round(W * px)}-overlay_w/2:y=${Math.round(H * py)}-overlay_h/2:enable='between(t,${e.t.toFixed(3)},${(e.t + D).toFixed(3)})':eof_action=pass[${tag}o${k}]`;
+    last = tag + 'o' + k++;
+  }
+  return { graph, last, fxIn, tmpFiles };
+}
+
 async function renderShortRaw(v, file, s, hasAudio, out, onP, words, track, pro = false) {
   const c = cfg();
   const vertical = v.height > v.width;
@@ -479,63 +542,12 @@ async function renderShortRaw(v, file, s, hasAudio, out, onP, words, track, pro 
       graph += lg.graph; seam = lg.seam; useCam = lg.mode === 'cam';
     }
   }
-  const tmpFiles = [];
-  let last = 'base';
-  const clipWords = fx.mapWords(words, parts);
-  if ((pro ? c.linkedin?.captions !== false : c.captions?.enabled) && clipWords.length) {
-    const ass = path.join(TMP, `${v.id}-s${Math.round(s.start)}.ass`);
-    fs.writeFileSync(ass, pro ? buildCalmAss(clipWords, { width: W, height: H })
-      : buildStyledAss(clipWords, { style: s.style || 'klassik', emph: s.emph || [], color: c.captions.color, posY: useCam ? 0.74 : 0.7 }));
-    tmpFiles.push(ass);
-    graph += `;[${last}]ass=${ass}:fontsdir=${FONTS}[cap]`; last = 'cap';
-  }
-  // Hook-Text nie über das Gesicht: bei Facecam-Layout an die Naht darunter
-  const hookAss = s.hook?.text && c.hookText !== false ? buildHookAss(fx.tidyText(s.hook.text, 60), { until: fx.hookTextUntil(parts, s.hook), width: W, height: H, pro, color: c.captions?.color,
-    top: seam ? seam + 24 : null, look: s.hookLook || 'kasten', style: s.style || '' }) : '';
-  if (hookAss) {
-    const f = path.join(TMP, `${v.id}-h${Math.round(s.start)}.ass`);
-    fs.writeFileSync(f, hookAss); tmpFiles.push(f);
-    graph += `;[${last}]ass=${f}:fontsdir=${FONTS}[hk]`; last = 'hk';
-  }
-  // Effekte (Emojis, Blitz, Wackeln, Texte, Sticker, Sounds) – Zeiten schon im fertigen Short (cutfx.applyFx)
-  // (Reaktion groß = „cam“ steckt schon im Bildaufbau)
-  const fxIn = [];
   const firstFx = nIn + (track ? 1 : 0);
+  const ov = overlayChain({ v, s, W, H, seam, useCam, pro, words, parts, c, last: 'base', firstFx });
+  graph += ov.graph;
+  const { tmpFiles, fxIn } = ov;
+  let last = ov.last;
   const events = s.events || [];
-  const shakes = events.filter((e) => e.kind === 'shake');
-  if (shakes.length) {
-    const wob = (k) => shakes.map((e) => `if(between(t,${e.t.toFixed(2)},${(e.t + 0.45).toFixed(2)}),24*${k}(t*75)*(1-(t-${e.t.toFixed(2)})/0.45),0)`).join('+');
-    graph += `;[${last}]crop=w=iw-56:h=ih-56:x='28+${wob('sin')}':y='28+${wob('cos')}',scale=${W}:${H},setsar=1[shk]`; last = 'shk';
-  }
-  const texts = fx.uniqueTexts(events.filter((e) => e.text && ['freeze', 'replay', 'text'].includes(e.kind))
-    .map((e) => ({ t: e.t, dur: Math.min(1.5, e.dur || 1.1), text: fx.tidyText(e.text) })), s.hook?.text || '');
-  const fxAss = buildFxAss(texts, { width: W, height: H, color: c.captions?.color, style: s.style || '' });
-  if (fxAss) {
-    const f = path.join(TMP, `${v.id}-fx${Math.round(s.start)}.ass`);
-    fs.writeFileSync(f, fxAss); tmpFiles.push(f);
-    graph += `;[${last}]ass=${f}:fontsdir=${FONTS}[fxt]`; last = 'fxt';
-  }
-  let k = 0;
-  for (const e of events) {
-    if (e.kind === 'flash') {
-      graph += `;color=c=white:s=${W}x${H}:r=30:d=0.35,format=rgba,fade=t=out:st=0:d=0.35:alpha=1,setpts=PTS-STARTPTS+${e.t.toFixed(3)}/TB[fl${k}]`
-        + `;[${last}][fl${k}]overlay=enable='between(t,${e.t.toFixed(3)},${(e.t + 0.35).toFixed(3)})':eof_action=pass[o${k}]`;
-      last = 'o' + k++; continue;
-    }
-    const img = e.kind === 'emoji' ? fx.emojiFile(e.emoji) : e.kind === 'sticker' ? e.stickerFile : null;
-    if (!img) continue;
-    const D = e.dur || (e.kind === 'sticker' ? 1.6 : 1.4);
-    const S = Math.round(W * (e.big ? 0.36 : e.kind === 'sticker' ? 0.46 : 0.26) / 2) * 2;
-    let [px, py] = fx.POSITIONS[e.pos] || fx.POSITIONS.mitte;
-    if (seam && py * H < seam + S / 2) py = (seam + S / 2 + 20) / H;   // Emojis nicht übers Gesicht
-    const idx = firstFx + fxIn.length;
-    fxIn.push({ img, D });
-    graph += `;[${idx}:v]format=rgba,scale=256:256:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,`
-      + `zoompan=z='if(lt(on,5),1+on*0.25,if(lt(on,10),2.25-(on-5)*0.05,2))':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=${S}x${S}:fps=30,format=rgba,`
-      + `rotate=a='0.16*sin(t*14)*exp(-t*3)':c=0x00000000,fade=t=out:st=${Math.max(0.2, D - 0.3).toFixed(2)}:d=0.3:alpha=1,setpts=PTS-STARTPTS+${e.t.toFixed(3)}/TB[em${k}]`
-      + `;[${last}][em${k}]overlay=x=${Math.round(W * px)}-overlay_w/2:y=${Math.round(H * py)}-overlay_h/2:enable='between(t,${e.t.toFixed(3)},${(e.t + D).toFixed(3)})':eof_action=pass[o${k}]`;
-    last = 'o' + k++;
-  }
   graph += `;[${last}]fps=30[v]`;
   let audio = [];
   let aMain = '';
@@ -921,7 +933,7 @@ async function next() {
   if (i < 0) { clearTimeout(windowTimer); if (queue.length) windowTimer = setTimeout(next, 60_000); return; }
   const [item] = queue.splice(i, 1);
   if (!item) return;
-  if (typeof item === 'object') return item.trailer ? runTrailer(item.trailer) : item.rerender ? runRerender(item.rerender) : item.flip ? runFlip(item.flip) : ai.forVideo(item.revise, () => runRevision(item));
+  if (typeof item === 'object') return item.trailer ? runTrailer(item.trailer) : item.kdenlive ? runKdenlive(item.kdenlive) : item.rerender ? runRerender(item.rerender) : item.flip ? runFlip(item.flip) : ai.forVideo(item.revise, () => runRevision(item));
   const id = item;
   priority.delete(id);
   running = id;
@@ -1085,6 +1097,343 @@ async function runRerender(id) {
     running = null;
     afterRun?.();
     next();
+  }
+}
+
+// ---------- Kdenlive: Schnitt als Projekt zum Weiterbearbeiten ----------
+// Das Projekt greift aufs Rohvideo zu (nichts fertig gerechnet außer Einblendungen und Effekt-Stücken), Musik/Sounds auf eigenen Spuren.
+// Rückweg: rendert Kdenlive ein Video in den Projektordner, übernimmt die Zentrale es für dieses Video (kdenliveTick).
+export function enqueueKdenlive(v) {
+  const why = rerenderable(v) || (['short', 'long', 'summary'].includes(v.source?.kind) ? '' : 'Nur für Shorts, Lang- und Kurzfassungen aus der Zentrale.');
+  if (why) throw new Error(why);
+  if (['queued', 'running'].includes(v.kdenlive?.state)) throw new Error('Projekt wird gerade erstellt.');
+  v.kdenlive = { ...v.kdenlive, state: 'queued', step: '', progress: 0, error: '' };
+  queue.push({ kdenlive: v.id });
+  save();
+  next();
+}
+
+// Lautheit eines Abschnitts (integriert, LUFS) – für die Verstärkung der Tonspur im Projekt
+function integratedLufs(file, from = 0, span = 0, track = 0) {
+  return new Promise((resolve) => {
+    const seek = span > 0 ? ['-ss', from.toFixed(2), '-t', span.toFixed(2)] : [];
+    let out = '';
+    const p = spawn('nice', ['-n', '15', 'ffmpeg', '-hide_banner', '-nostdin', '-nostats', ...seek, '-i', file, '-map', `0:a:${track}`, '-vn', '-af', 'ebur128', '-f', 'null', '-'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    p.stderr.on('data', (d) => { out = (out + d).slice(-4000); });
+    p.on('error', () => resolve(null));
+    p.on('close', () => { const m = /I:\s+(-?[\d.]+) LUFS/g; let x, last = null; while ((x = m.exec(out))) last = Number(x[1]); resolve(Number.isFinite(last) && last > -69 ? last : null); });
+  });
+}
+const voiceGain = (lufs) => (Number.isFinite(lufs) ? Math.max(-15, Math.min(24, -14 - lufs)) : 0);
+function probeSeconds(file) {
+  return new Promise((resolve) => {
+    let out = '';
+    const p = spawn('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { stdio: ['ignore', 'pipe', 'ignore'] });
+    p.stdout.on('data', (d) => { out += d; });
+    p.on('error', () => resolve(0));
+    p.on('close', () => resolve(Number(out.trim()) || 0));
+  });
+}
+
+// Ebene mit Durchsichtigkeit (QuickTime Animation, RGBA – ProRes 4444 liest der Kdenlive-Renderer als deckend): Einblendungen einmal auf Schwarz, einmal auf Weiß rechnen →
+// aus dem Unterschied ergibt sich die Deckkraft (auch für halbtransparente Kanten, Schatten und Blitze)
+async function renderOverlayLayer(raw, s, o, layer, out) {
+  const passes = [];
+  for (const bg of ['black', 'white']) {
+    const ov = overlayChain({ v: raw, s, W: o.W, H: o.H, seam: o.seam, useCam: o.useCam, pro: o.pro, words: o.words, parts: s.parts, c: cfg(), last: 'base', firstFx: 0,
+      captions: layer === 'untertitel', extras: layer !== 'untertitel', shake: false, tag: 'k' });
+    if (ov.last === 'base') { for (const f of ov.tmpFiles) fs.rmSync(f, { force: true }); return null; }
+    const graph = `color=c=${bg}:s=${o.W}x${o.H}:r=30:d=${o.total.toFixed(3)},format=rgb24[base]${ov.graph};[${ov.last}]fps=30,format=gbrp[v]`;
+    const script = path.join(TMP, `${raw.id}-kd-${layer}-${bg}.filter`);
+    fs.writeFileSync(script, graph);
+    const file = path.join(TMP, `${raw.id}-kd-${layer}-${bg}.mkv`);
+    const r = await ffmpeg([...ov.fxIn.flatMap((x) => ['-loop', '1', '-framerate', '30', '-t', x.D.toFixed(2), '-i', x.img]),
+      '-filter_complex_script', script, '-map', '[v]', '-c:v', 'ffv1', '-t', o.total.toFixed(3), '-y', file]);
+    for (const f of [...ov.tmpFiles, script]) fs.rmSync(f, { force: true });
+    if (r.code !== 0) { keepLog(raw, 'Kdenlive-Ebene ' + layer, r, graph); throw new Error('Ebene „' + layer + '“: ' + lastError(r)); }
+    passes.push(file);
+  }
+  const r = await ffmpeg(['-i', passes[0], '-i', passes[1], '-filter_complex',
+    '[0:v]format=gbrp,split[b1][b2];[1:v]format=gbrp[w];[w][b1]blend=all_mode=difference,extractplanes=g,negate[a];[b2][a]alphamerge,unpremultiply=inplace=1,format=argb[v]',
+    '-map', '[v]', '-c:v', 'qtrle', '-pix_fmt', 'argb', '-y', out]);
+  for (const f of passes) fs.rmSync(f, { force: true });
+  if (r.code !== 0) { keepLog(raw, 'Kdenlive-Ebene ' + layer, r); throw new Error('Ebene „' + layer + '“: ' + lastError(r)); }
+  return out;
+}
+
+// Effekt-Stück (Zeitlupe, Zurückspulen, Standbild, Zoom) fertig im Bildaufbau rechnen
+async function renderSnippet(raw, file, p, o, hasAudio, out) {
+  const even = (x) => Math.max(2, Math.round((x || 0) / 2) * 2);
+  const vertical = raw.height > raw.width;
+  const cg = fx.concatGraph([p], { file, hasAudio, mirror: !!raw.mirror, W0: o.L.mode !== 'cam' && !vertical ? even(raw.width) : 0, H0: o.L.mode !== 'cam' && !vertical ? even(raw.height) : 0 });
+  let g = cg.graph + ';';
+  if (o.pro) g += `[cv]scale=${o.W}:${o.H}:force_original_aspect_ratio=increase,crop=${o.W}:${o.H},setsar=1[base]`;
+  else if (vertical) g += `[cv]scale=${o.W}:-2,pad=${o.W}:${o.H}:0:(oh-ih)/2,setsar=1[base]`;
+  else g += layout.graph('cv', 'base', { srcW: even(raw.width), srcH: even(raw.height), layout: o.L }).graph;
+  g += ';[base]fps=30,format=yuv420p[v]';
+  if (hasAudio) g += ';[ca]aresample=48000[a]';
+  const r = await gpu.encodeWithFallback((venc) => ffmpeg([...cg.inputs, '-filter_complex', g, '-map', '[v]', ...(hasAudio ? ['-map', '[a]', '-c:a', 'aac', '-b:a', '192k'] : []),
+    ...venc, '-t', fx.partLen(p).toFixed(3), '-y', out]), { hq: true });
+  if (r.code !== 0) { keepLog(raw, 'Kdenlive-Effektstück', r, g); throw new Error('Effekt-Stück: ' + lastError(r)); }
+  return out;
+}
+
+// Untertitel als SRT (zum Neu-Gestalten in Kdenlive: Projekt → Untertitel → Importieren)
+function wordsToSrt(words) {
+  const t = (x) => { const ms = Math.max(0, Math.round(x * 1000)); const h = Math.floor(ms / 3600e3), m = Math.floor(ms / 60e3) % 60, sec = Math.floor(ms / 1000) % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`; };
+  const lines = [];
+  let cur = [];
+  for (const w of words || []) {
+    if (cur.length && (cur.length >= 5 || w.s - cur[0].s > 2.2 || w.s - cur[cur.length - 1].e > 0.6)) { lines.push(cur); cur = []; }
+    cur.push(w);
+  }
+  if (cur.length) lines.push(cur);
+  return lines.map((l, i) => `${i + 1}\n${t(l[0].s)} --> ${t(l[l.length - 1].e)}\n${l.map((w) => w.t).join(' ').trim()}\n`).join('\n');
+}
+
+const kdFolderName = (out) => path.parse(out.file).name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120) || out.id;
+
+async function runKdenlive(id) {
+  const out = db().videos[id];
+  running = 'kd-' + id;
+  const step = (st, progress = 0) => { out.kdenlive = { ...out.kdenlive, state: 'running', step: st, progress: Math.round(progress) }; save(); };
+  const made = [];
+  try {
+    if (!out) return;
+    const why = rerenderable(out);
+    if (why) throw new Error(why);
+    const raw = db().videos[out.source.rawId];
+    const file = lib.fileOf(raw);
+    const src = out.source;
+    const profile = profiles.effective(out);
+    const pro = profiles.isPro(profile);
+    const name = kdFolderName(out);
+    const dir = path.join(lib.VIDEO_DIR, kd.FOLDER, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(TMP, { recursive: true });
+    const words = whisper.loadWords(raw);
+    const bin = [{ key: 'raw', resource: kd.pcPath(file), name: 'Rohvideo – ' + path.basename(file) }];
+    const shareable = (f) => {
+      // Dateien außerhalb der Freigabe (z. B. /data) in den Projektordner kopieren, damit der PC sie findet
+      if (path.relative(lib.VIDEO_DIR, f).startsWith('..')) { const dst = path.join(dir, path.basename(f)); fs.copyFileSync(f, dst); return dst; }
+      return f;
+    };
+    let proj, notes = [];
+    const musicTrack = async (kind, seconds, fps, hasVoice) => {
+      const track = await sameTrack(out, profile, kind, seconds);
+      if (!track) return null;
+      const len = await probeSeconds(track.file);
+      if (!len) return null;
+      bin.push({ key: 'music', resource: kd.pcPath(shareable(track.file)), frames: kd.frames(len, fps), name: 'Musik – ' + track.name });
+      return { track, len, gain: music.levelDb(track, hasVoice) };
+    };
+    const loopMusic = (m, total, fps) => {
+      const clips = [];
+      const lenF = kd.frames(m.len, fps);
+      for (let at = 0; at < total && lenF > 1; at += lenF) clips.push({ bin: 'music', in: 0, out: Math.min(lenF, total - at) - 1, at, filters: [kd.fx.volume(m.gain)] });
+      return clips;
+    };
+
+    if (src.kind === 'short') {
+      const fps = 30;
+      step('Lautstärke messen');
+      const win = { from: Math.max(0, src.start - 10), span: src.end - src.start + 20 };
+      const { fine, hasAudio } = await loudness(file, raw.duration, win);
+      const s = { start: src.start, end: src.end, hook: src.hook || null, fx: src.fx || [], fxLevel: out.edit?.fxLevel, layout: out.edit?.layout || src.layout || null,
+        style: pro ? '' : out.edit?.style || 'klassik', hookLook: pro ? '' : out.edit?.hookLook || 'kasten', emph: src.emph || [] };
+      s.parts = fx.buildParts({ start: s.start, end: s.end, hook: s.hook, words, fine: hasAudio ? fine : null, tempo: src.tempo || 'aus' });
+      step('Effekte vorbereiten');
+      await prepareFx(s, profile, () => {});
+      const c = cfg();
+      const vertical = raw.height > raw.width;
+      const fmt = pro ? (c.linkedin?.format === '16:9' && vertical ? '4:5' : c.linkedin?.format || '4:5') : '';
+      const [W, H] = fmt === '1:1' ? [1080, 1080] : fmt === '4:5' ? [1080, 1350] : fmt === '16:9' ? [1920, 1080] : [1080, 1920];
+      const even = (x) => Math.max(2, Math.round((x || 0) / 2) * 2);
+      const srcW = even(raw.width), srcH = even(raw.height);
+      const L0 = raw.mirror ? layout.mirrorLayout(s.layout || defaultLayout()) : (s.layout || defaultLayout());
+      const layoutAt = (t) => (L0.mode === 'cam' && L0.cam2 && Number.isFinite(L0.switchAt) && t >= L0.switchAt ? { ...L0, cam: L0.cam2 } : L0);
+      const geo = (L) => (pro || vertical
+        ? { seam: 0, layers: [{ role: 'game', src: null, dst: (() => { const sc = pro ? Math.max(W / srcW, H / srcH) : W / srcW; const w = srcW * sc, h = srcH * sc; return { x: (W - w) / 2, y: (H - h) / 2, w, h }; })() }] }
+        : layout.geometry({ srcW, srcH, layout: L, W, H }));
+      const seam = geo(L0).seam;
+      const useCam = !pro && !vertical && L0.mode === 'cam' && !!L0.cam;
+      step('Stimme messen');
+      const gain = hasAudio ? voiceGain(await integratedLufs(file, s.start, s.end - s.start)) : 0;
+      const V1 = [], V2 = [], A1 = [], links = [];
+      let cum = 0, n = 0;
+      for (const [i, p] of s.parts.entries()) {
+        const len = fx.partLen(p);
+        const at = kd.frames(cum, fps), endF = kd.frames(cum + len, fps);
+        cum += len;
+        if (endF <= at) continue;
+        if (p.zoom || p.rev || p.freeze || p.speed) {
+          step(`Effekt-Stück ${++n} rechnen`, 20);
+          const sn = path.join(dir, `stueck-${i + 1}.mp4`);
+          await renderSnippet(raw, file, p, { W, H, L: layoutAt(p.a), pro }, hasAudio, sn); made.push(sn);
+          bin.push({ key: 'sn' + i, resource: kd.pcPath(sn), frames: endF - at + 2, name: `Effekt-Stück ${i + 1} (${p.freeze ? 'Standbild' : p.rev ? 'Zurückspulen' : p.speed ? 'Zeitlupe' : 'Zoom'})` });
+          V1.push({ bin: 'sn' + i, in: 0, out: endF - at - 1, at });
+          if (hasAudio) { A1.push({ bin: 'sn' + i, in: 0, out: endF - at - 1, at, filters: gain ? [kd.fx.volume(gain)] : [] }); links.push([V1.length, A1.length]); }
+          continue;
+        }
+        const inF = kd.frames(p.a, fps), outF = inF + (endF - at) - 1;
+        const g = geo(layoutAt(p.a));
+        const pre = raw.mirror ? [kd.fx.mirror()] : [];
+        const fl = (ly) => [...pre, ...kd.placeRegion(srcW, srcH, ly.src, ly.dst, W, H), ...(ly.blur ? [kd.fx.blur(), kd.fx.darken()] : [])];
+        V1.push({ bin: 'raw', in: inF, out: outF, at, filters: fl(g.layers[0]) });
+        if (g.layers[1]) V2.push({ bin: 'raw', in: inF, out: outF, at, filters: fl(g.layers[1]) });
+        if (hasAudio) { A1.push({ bin: 'raw', in: inF, out: outF, at, filters: gain ? [kd.fx.volume(gain)] : [] }); links.push([V1.length, A1.length]); }
+      }
+      const total = kd.frames(cum, fps);
+      // Einblendungen als durchsichtige Ebenen
+      const o = { W, H, seam, useCam, pro, words, total: total / fps };
+      const layers = [];
+      for (const [layer, label] of [['untertitel', 'Untertitel'], ['einblendungen', 'Einblendungen']]) {
+        step(`${label} rechnen`, 60);
+        const f = await renderOverlayLayer(raw, s, o, layer, path.join(dir, `${layer}.mov`));
+        if (f) { made.push(f); bin.push({ key: layer, resource: kd.pcPath(f), frames: total, name: label }); layers.push({ type: 'video', name: label, clips: [{ bin: layer, in: 0, out: total - 1, at: 0 }] }); }
+      }
+      const clipWords = fx.mapWords(words, s.parts);
+      if (clipWords.length) { fs.writeFileSync(path.join(dir, 'untertitel.srt'), wordsToSrt(clipWords)); made.push(path.join(dir, 'untertitel.srt')); }
+      // Musik und Soundeffekte
+      step('Musik und Sounds', 85);
+      const m = await musicTrack('short', total / fps, fps, hasAudio);
+      const sounds = (s.events || []).filter((e) => e.soundFile && fs.existsSync(e.soundFile));
+      const vol = fx.FX_LEVELS[s.fxLevel]?.vol || 0.6;
+      const A3 = sounds.map((e, i) => {
+        const key = 'sfx' + i;
+        bin.push({ key, resource: kd.pcPath(shareable(e.soundFile)), frames: fps * 10, name: 'Sound – ' + path.parse(e.soundFile).name, lenFile: e.soundFile });
+        return { bin: key, in: 0, out: 0, at: kd.frames(e.t, fps), filters: [kd.fx.volume(20 * Math.log10(vol))] };
+      });
+      for (const c2 of A3) { const b = bin.find((x) => x.key === c2.bin); const len = await probeSeconds(b.lenFile); b.frames = Math.max(2, kd.frames(len, fps)); c2.out = b.frames - 1; delete b.lenFile; }
+      const tracks = [
+        ...(A3.length ? [{ type: 'audio', name: 'Sounds', clips: A3 }] : []),
+        ...(m ? [{ type: 'audio', name: 'Musik', clips: loopMusic(m, total, fps) }] : []),
+        ...(hasAudio ? [{ type: 'audio', name: 'Ton', clips: A1 }] : []),
+        { type: 'video', name: useCam ? 'Spiel' : 'Bild', clips: V1 },
+        ...(V2.length ? [{ type: 'video', name: 'Facecam', clips: V2 }] : []),
+        ...layers,
+      ];
+      const iA1 = tracks.findIndex((t) => t.name === 'Ton'), iV1 = tracks.findIndex((t) => t.name === 'Spiel' || t.name === 'Bild');
+      proj = { w: W, h: H, fps, tracks, links: links.map(([v1, a1]) => [{ track: iV1, at: V1[v1 - 1].at }, { track: iA1, at: A1[a1 - 1].at }]) };
+      if (s.events?.some((e) => e.kind === 'shake')) notes.push('„Wackeln“ ist nicht im Projekt (geht nur beim Rechnen in der Zentrale).');
+      if (s.events?.some((e) => e.kind === 'cam')) notes.push('„Reaktion groß“ (Facecam kurz groß) ist nicht im Projekt.');
+    } else {
+      step('Bildrate messen');
+      const fps = await probeFps(file);
+      const keep = (src.kind === 'summary' ? src.parts : src.keep) || [];
+      if (!keep.length) throw new Error('Kein Schnitt-Plan gespeichert.');
+      const hasAudio = (await signals.audioTracks(file)) > 0;
+      step('Stimme messen');
+      const gain = hasAudio ? voiceGain(await integratedLufs(file)) : 0;
+      const W = Math.max(2, Math.round((raw.width || 1920) / 2) * 2), H = Math.max(2, Math.round((raw.height || 1080) / 2) * 2);
+      const V1 = [], A1 = [], links = [];
+      let at = 0;
+      const teaser = src.teaser || null;
+      if (teaser?.len > 0) {
+        step('Teaser rechnen', 20);
+        const sn = path.join(dir, 'teaser.mp4');
+        const hookAss = teaser.text ? buildHookAss(teaser.text, { until: Math.min(teaser.len, 4), width: W, height: H }) : '';
+        const assF = path.join(TMP, `${raw.id}-kd-teaser.ass`);
+        if (hookAss) fs.writeFileSync(assF, hookAss);
+        const vf = `${raw.mirror ? 'hflip,' : ''}fps=${fps}${hookAss ? `,ass=${assF}:fontsdir=${FONTS}` : ''},format=yuv420p`;
+        const r = await gpu.encodeWithFallback((venc) => ffmpeg(['-ss', teaser.at.toFixed(3), '-t', teaser.len.toFixed(3), '-i', file, '-map', '0:v:0', ...(hasAudio ? ['-map', '0:a:0', '-c:a', 'aac'] : []),
+          '-vf', vf, ...venc, '-y', sn]), { hq: true });
+        fs.rmSync(assF, { force: true });
+        if (r.code !== 0) { keepLog(raw, 'Kdenlive-Teaser', r); throw new Error('Teaser: ' + lastError(r)); }
+        made.push(sn);
+        const len = kd.frames(teaser.len, fps);
+        bin.push({ key: 'teaser', resource: kd.pcPath(sn), frames: len + 2, name: 'Teaser' });
+        V1.push({ bin: 'teaser', in: 0, out: len - 1, at });
+        if (hasAudio) { A1.push({ bin: 'teaser', in: 0, out: len - 1, at, filters: gain ? [kd.fx.volume(gain)] : [] }); links.push(at); }
+        at += len;
+      }
+      for (const [a, b] of keep) {
+        const inF = kd.frames(a, fps), outF = kd.frames(b, fps) - 1;
+        if (outF < inF) continue;
+        V1.push({ bin: 'raw', in: inF, out: outF, at, filters: raw.mirror ? [kd.fx.mirror()] : [] });
+        if (hasAudio) { A1.push({ bin: 'raw', in: inF, out: outF, at, filters: gain ? [kd.fx.volume(gain)] : [] }); links.push(at); }
+        at += outF - inF + 1;
+      }
+      step('Musik', 80);
+      const m = await musicTrack('long', at / fps, fps, hasAudio);
+      const tracks = [
+        ...(m ? [{ type: 'audio', name: 'Musik', clips: loopMusic(m, at, fps) }] : []),
+        ...(hasAudio ? [{ type: 'audio', name: 'Ton', clips: A1 }] : []),
+        { type: 'video', name: 'Bild', clips: V1 },
+      ];
+      const iA1 = tracks.findIndex((t) => t.name === 'Ton'), iV1 = tracks.length - 1;
+      proj = { w: W, h: H, fps, tracks, links: hasAudio ? links.map((x) => [{ track: iV1, at: x }, { track: iA1, at: x }]) : [] };
+      if (src.kind === 'summary') notes.push('Die kurzen Ein-/Ausblendungen des Tons zwischen den Bausteinen sind nicht im Projekt.');
+    }
+    // Rohvideo-Länge in Bildern der Projekt-Bildrate
+    bin[0].frames = Math.max(2, kd.frames(raw.duration || (await probeSeconds(file)), proj.fps));
+    if (proj.tracks.some((t) => t.name === 'Musik')) notes.push('Die Musik wird unter der Stimme nicht automatisch leiser (das macht die Zentrale beim Rechnen) – Lautstärke bei Bedarf selbst anpassen.');
+    const projFile = path.join(dir, name + '.kdenlive');
+    // Vom Kunden schon bearbeitetes Projekt nicht überschreiben
+    const item = kd.cfg().items.find((x) => x.outId === out.id);
+    if (fs.existsSync(projFile) && item && fs.statSync(projFile).mtimeMs > Date.parse(item.at) + 5000) {
+      fs.renameSync(projFile, path.join(dir, `${name} – alt ${new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-')}.kdenlive`));
+    }
+    fs.writeFileSync(projFile, kd.build({ ...proj, name, root: kd.pcPath(dir), bin, notes: notes.join('\n') }));
+    const help = [
+      `Kdenlive-Projekt aus Micha’s Video-Zentrale – ${out.file}`, '',
+      'Öffnen: Kdenlive → Datei → Öffnen → ' + name + '.kdenlive',
+      'Spuren: Ton (dein Mikro/Originalton), Musik, Sounds; Bild bzw. Spiel + Facecam (aus dem Rohvideo), darüber Untertitel und Einblendungen als durchsichtige Ebenen.',
+      'Untertitel neu gestalten: Spur „Untertitel“ ausblenden, dann Projekt → Untertitel → Importieren → untertitel.srt.',
+      '', 'Zurück in die Zentrale: Projekt → Rendern → als MP4 in DIESEN Ordner speichern (Name egal) → „In Datei rendern“.',
+      'Die Zentrale übernimmt das fertige Video innerhalb von 1–2 Minuten nach dem Rendern für „' + out.file + '“ (Titel, Beschreibung und Titelbild bleiben).',
+      ...(notes.length ? ['', 'Hinweise:', ...notes.map((x) => '- ' + x)] : []),
+    ];
+    fs.writeFileSync(path.join(dir, 'LIESMICH.txt'), help.join('\r\n') + '\r\n');
+    const at = new Date().toISOString();
+    const c = kd.cfg();
+    c.items = [...c.items.filter((x) => x.outId !== out.id), { outId: out.id, dir: path.relative(lib.VIDEO_DIR, dir), name, at }].slice(-200);
+    out.kdenlive = { state: 'done', step: '', progress: 100, at, dir: path.relative(lib.VIDEO_DIR, dir), project: kd.winPath(kd.pcPath(projFile)), notes };
+    saveNow();
+  } catch (e) {
+    console.error('Kdenlive-Projekt', out?.file, e);
+    if (out) { out.kdenlive = { ...out.kdenlive, state: 'error', error: e.message, step: '' }; saveNow(); }
+  } finally {
+    for (const f of fs.existsSync(TMP) ? fs.readdirSync(TMP) : []) if (f.includes('-kd-')) fs.rmSync(path.join(TMP, f), { force: true });
+    running = null;
+    afterRun?.();
+    next();
+  }
+}
+
+// Rückweg: neues, fertig geschriebenes Video im Projektordner → ersetzt die Fassung in der Zentrale
+const kdSeen = new Map();
+export async function kdenliveTick() {
+  const c = kd.cfg();
+  for (const item of c.items) {
+    const out = db().videos[item.outId];
+    if (!out || out.missing) continue;
+    const dir = path.join(lib.VIDEO_DIR, item.dir);
+    let files = [];
+    try { files = fs.readdirSync(dir).filter((f) => /\.mp4$/i.test(f) && !/^(stueck-\d+|teaser)\.mp4$/i.test(f)); } catch { continue; }
+    for (const f of files) {
+      const full = path.join(dir, f);
+      let st;
+      try { st = fs.statSync(full); } catch { continue; }
+      if (st.mtimeMs <= Date.parse(item.at) || st.mtimeMs <= (item.importedMtime || 0)) continue;
+      const sig = `${st.size}:${st.mtimeMs}`;
+      if (kdSeen.get(full) !== sig || Date.now() - st.mtimeMs < 20_000) { kdSeen.set(full, sig); continue; }   // Kdenlive schreibt noch
+      kdSeen.delete(full);
+      if (rerenderable(out)) continue;
+      const len = await probeVideoLen(full);
+      if (len < 1) continue;
+      try {
+        replaceFile(out, full);
+        out.duration = len;
+        item.importedMtime = st.mtimeMs;
+        out.kdenlive = { ...out.kdenlive, importedAt: new Date().toISOString(), importedFrom: f };
+        out.editedIn = 'kdenlive';
+        saveNow();
+        console.log(`[kdenlive] ${out.file}: in Kdenlive gerenderte Fassung übernommen (${f})`);
+      } catch (e) { console.error('[kdenlive] Übernehmen', full, e.message); }
+      break;
+    }
   }
 }
 
