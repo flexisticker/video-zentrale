@@ -3,6 +3,7 @@
 // Zu jeder erzeugten Datei liegt ein Nachweis (.txt: Modell, Stimme, Text, Zeit) daneben – Regel „gewerblich nutzbar“.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { db, saveNow, DATA_DIR } from './store.js';
 import * as credits from './credits.js';
 
@@ -51,22 +52,54 @@ export function defaultsFor(profile) {
 
 export const estimateCost = (chars, voiceId) => Math.round((chars / 1000) * PROVIDERS[voice(voiceId).provider].perK * 10000) / 10000;
 
+const TIMEOUT = Number(process.env.NARR_TIMEOUT_S || 300) * 1000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const netErr = (e) => Object.assign(new Error(e.name === 'TimeoutError' || /aborted due to timeout/i.test(e.message)
+  ? 'fal.ai hat zu lange nicht geantwortet (Zeitüberschreitung)' : 'fal.ai nicht erreichbar: ' + e.message), { retry: true });
+
 async function falPost(model, body) {
   if (!fal().key) throw new Error('fal.ai-Schlüssel fehlt (Einstellungen → Titelbilder & Fotos).');
-  let r;
+  let r, j;
   try {
     r = await fetch(`${FAL}/${model}`, { method: 'POST', headers: { Authorization: 'Key ' + fal().key, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(120_000) });
-  } catch (e) { throw new Error('fal.ai nicht erreichbar: ' + e.message); }
-  const j = await r.json().catch(() => ({}));
+      body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT) });
+    j = await r.json().catch((e) => { if (e.name === 'TimeoutError') throw e; return {}; });
+  } catch (e) { throw netErr(e); }
+  if (r.status >= 500 || r.status === 429) throw Object.assign(new Error(`fal.ai ist gerade überlastet (${r.status})`), { retry: true });
   // Guthaben leer / Konto gesperrt → Warnung oben in der Zentrale + klare Meldung
   { const fe = credits.falError(r.status, j); if (fe) throw Object.assign(new Error(fe), { credit: true }); }
   if (!r.ok) throw new Error('fal.ai-Stimme: ' + (j.detail?.[0]?.msg || (typeof j.detail === 'string' ? j.detail : '') || j.error || 'Fehler ' + r.status));
   return j;
 }
 
-// Einen Satz sprechen lassen → MP3-Datei (mit Nachweis daneben)
-export async function speak({ text, voiceId, mood = 'neugierig', file }) {
+// Einen Satz sprechen lassen → MP3-Datei (mit Nachweis daneben). Bis zu 3 Versuche bei Zeitüberschreitung/Netzfehler;
+// fertige Sätze liegen im Zwischenspeicher (gleicher Text + Stimme + Stimmung = kein neuer Aufruf, kostet nichts).
+export async function speak(args) {
+  const v = voice(args.voiceId);
+  const key = crypto.createHash('sha1').update([v.id, args.mood || 'neugierig', String(args.text || '').trim()].join('|')).digest('hex').slice(0, 20);
+  const cache = path.join(DIR, 'cache', key + '.mp3');
+  if (fs.existsSync(cache) && fs.statSync(cache).size > 1000) {
+    fs.mkdirSync(path.dirname(args.file), { recursive: true });
+    fs.copyFileSync(cache, args.file);
+    if (fs.existsSync(cache.replace(/\.mp3$/, '.txt'))) fs.copyFileSync(cache.replace(/\.mp3$/, '.txt'), args.file.replace(/\.[^.]+$/, '.txt'));
+    return args.file;
+  }
+  for (let n = 1; ; n++) {
+    try {
+      await speakOnce(args);
+      fs.mkdirSync(path.dirname(cache), { recursive: true });
+      fs.copyFileSync(args.file, cache);
+      fs.copyFileSync(args.file.replace(/\.[^.]+$/, '.txt'), cache.replace(/\.mp3$/, '.txt'));
+      return args.file;
+    } catch (e) {
+      if (!e.retry || n >= 3) throw e;
+      console.warn(`[stimme] Versuch ${n} fehlgeschlagen (${e.message}) – nochmal`);
+      await sleep(n * 5000);
+    }
+  }
+}
+
+async function speakOnce({ text, voiceId, mood = 'neugierig', file }) {
   const v = voice(voiceId);
   const P = PROVIDERS[v.provider];
   const [tag, emotion] = MOODS[mood] || MOODS.neugierig;
@@ -77,10 +110,14 @@ export async function speak({ text, voiceId, mood = 'neugierig', file }) {
     : await falPost(P.model, { prompt: clean, output_format: 'url', language_boost: 'German', voice_setting: { voice_id: v.voice, speed: 1, vol: 1, pitch: 0, emotion } });
   const url = j.audio?.url;
   if (!url) throw new Error('fal.ai-Stimme: keine Audiodatei erhalten.');
-  const a = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-  if (!a.ok) throw new Error('fal.ai-Stimme: Ergebnis nicht abrufbar.');
+  let buf;
+  try {
+    const a = await fetch(url, { signal: AbortSignal.timeout(180_000) });
+    if (!a.ok) throw Object.assign(new Error('fal.ai-Stimme: Ergebnis nicht abrufbar (' + a.status + ').'), { retry: true });
+    buf = Buffer.from(await a.arrayBuffer());
+  } catch (e) { throw e.retry ? e : netErr(e); }
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, Buffer.from(await a.arrayBuffer()));
+  fs.writeFileSync(file, buf);
   fs.writeFileSync(file.replace(/\.[^.]+$/, '.txt'), [`Modell: ${P.model} (fal.ai)`, `Stimme: ${v.voice}`, `Erzeugt: ${new Date().toISOString()}`,
     `Text: ${clean}`, `Quelle: ${url}`].join('\n') + '\n');
   const c = (db().narrate ||= {});

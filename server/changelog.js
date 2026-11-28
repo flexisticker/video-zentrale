@@ -1,5 +1,10 @@
 // Was ist neu – neueste Version oben. Bei jeder Auslieferung ergänzen (und package.json-Version erhöhen).
 export const CHANGELOG = [
+  { version: '1.38.1', date: '28.11.2026', items: [
+    '🎙️ Erzählstimme: „The operation was aborted due to timeout“ behoben – fal.ai bekommt jetzt bis zu 5 Minuten je Satz, hängt es trotzdem, wird jeder Satz bis zu 3-mal versucht.',
+    '💾 Fertige Sätze werden gemerkt: Beim nächsten Versuch (gleicher Text, gleiche Stimme) kostet der Satz nichts mehr.',
+    'Fehlermeldungen sagen jetzt, an welchem Schritt es hing (z. B. „Stimme 3/7: …“).',
+  ] },
   { version: '1.38.0', date: '28.11.2026', items: [
     '🎙️ Erzählstimme kann jetzt richtig erzählen: neuer Stil „erzählend“ und Menge „fast durchgehend“. Die Stimme stellt die Situation vor, beschreibt, was gerade passiert, baut Spannung auf („Ob das gut geht?“) und fragt zwischendurch – nicht mehr nur Fragen.',
     '🖼 Die KI sieht dafür Bilder aus dem Video (Bildbögen mit Sekunde) und weiß so, was wann passiert.',

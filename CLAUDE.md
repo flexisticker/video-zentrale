@@ -517,6 +517,10 @@ selbst in YouTube Studio), TikTok = **Entwurf** im Posteingang (Kunde postet in 
   statt Sprechpausen, Prompt „ERZÄHLE durchgehend … nicht nur Fragen“, Originalton aus = darf Gesagtes nacherzählen. Kontaktbögen 4×3 (1–3 je Länge, `vision.contactSheet`) als Bilder
   an `ai.narrationScript` (Aufgabe texte, vision nice → Textmodelle ohne Bild), effort medium. `opts.context` („Was passiert im Video?“, Dialog + Profil `narrContext`) mit Namen/Begriffen.
   UI: Originalton aus → Stil erzählend + Menge durchgehend. Mock-Ollama: `MOCK_OLLAMA_TEXT=1` legt den Prompt ins `/api/log`. **Nicht getestet:** echte KI-Erzählqualität mit Bildern.
+- 1.38.1: Kunde: „Erzählstimme ging nicht: The operation was aborted due to timeout“ (rohe AbortSignal-Meldung – kam aus dem Lesen des Antwort-Körpers bzw. dem
+  Audio-Download, die nicht im try lagen). narrate.js: `NARR_TIMEOUT_S` (Standard 300 s) für fal.run, Download 180 s, 5xx/429/Zeitüberschreitung = `retry` → bis 3 Versuche
+  (5/10 s Pause), Zwischenspeicher `/data/stimme/cache/<sha1(stimme|stimmung|text)>.mp3` (+ .txt). runNarration-Fehler mit Schritt („Stimme 2/7: …“). cloud.js/llm.js: `r.text()`
+  ebenfalls abgefangen. Mock: `MOCK_TTS_SLOW=n` (erste n TTS-Aufrufe hängen 5 s). Getestet: 1 hängender Aufruf → 2. Versuch ok; dauerhaft hängend → klare Meldung, Satz 1 aus Cache.
 - **Regel (Kundenvorgabe 28.11.2026):** Alles in den Videos muss **gewerblich nutzbar** sein (Twitch-Bits = gewerblich). Schriften (OFL/Apache), Noto-Emoji (Apache 2.0) ok;
   KI-Musik/Sounds über fal (Sonilo): Recht hängt laut Sonilo vom Konto-Tarif ab – im Zweifel Herkunft/Lizenz festhalten. Eigene Musik (Epidemic) = Tarif des Kunden.
   Neue Effekte/Sounds/Musik nur aus gewerblich nutzbaren Quellen oder per fal erzeugen.

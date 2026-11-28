@@ -1589,7 +1589,8 @@ export function enqueueNarration(v, body = {}) {
 async function runNarration(id) {
   const out = db().videos[id];
   running = 'narr-' + id;
-  const step = (st, progress = 0) => { out.narr = { ...out.narr, state: 'running', step: st, progress: Math.round(progress) }; save(); };
+  let lastStep = '';
+  const step = (st, progress = 0) => { lastStep = st; out.narr = { ...out.narr, state: 'running', step: st, progress: Math.round(progress) }; save(); };
   const workDir = path.join(narr.DIR, `${id}-${Date.now()}`);
   try {
     if (!out) return;
@@ -1708,8 +1709,12 @@ async function runNarration(id) {
     out.narr = { ...out.narr, state: 'done', step: '', progress: 100, newId: nv.id, doneAt: new Date().toISOString() };
     saveNow();
   } catch (e) {
-    console.error('Erzählstimme', out?.file, e.message);
-    if (out) { out.narr = { ...out.narr, state: 'error', error: e.message, credit: !!e.credit, step: '' }; saveNow(); }
+    console.error('Erzählstimme', out?.file, lastStep, e.message);
+    // Meldung mit dem Schritt, an dem es hing; rohe Zeitüberschreitung verständlich machen
+    let msg = /aborted due to timeout|TimeoutError/i.test(e.message) ? 'Zeitüberschreitung – der Dienst hat zu lange nicht geantwortet. Bitte nochmal versuchen (schon fertige Sätze werden nicht neu bezahlt).' : e.message;
+    if (e.retry) msg += ' – nach 3 Versuchen. Bitte später nochmal starten; schon fertige Sätze werden nicht neu bezahlt.';
+    if (lastStep && !e.credit) msg = `${lastStep}: ${msg}`;
+    if (out) { out.narr = { ...out.narr, state: 'error', error: msg, credit: !!e.credit, step: '' }; saveNow(); }
   } finally {
     for (const f of fs.existsSync(TMP) ? fs.readdirSync(TMP) : []) if (f.startsWith(`${id}-stimme`)) fs.rmSync(path.join(TMP, f), { force: true });
     running = null;

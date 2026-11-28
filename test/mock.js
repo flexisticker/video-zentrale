@@ -126,6 +126,8 @@ const server = http.createServer(async (req, res) => {
     if (req.headers.authorization !== 'Key fal-test') return json(res, 401, { detail: 'Unauthorized' });
     if (process.env.MOCK_FAL_NOCREDIT) return json(res, 403, { detail: 'User is locked. Reason: Exhausted balance. Top up your balance at fal.ai/dashboard/billing.' });
     const j = JSON.parse(b.toString() || '{}');
+    // MOCK_TTS_SLOW=n → die ersten n Aufrufe hängen 5 s (Test für Zeitüberschreitung + Wiederholung)
+    if (Number(process.env.MOCK_TTS_SLOW) > (global.ttsCalls = (global.ttsCalls || 0) + 1) - 1) await new Promise((r) => setTimeout(r, 5000));
     log.push({ tts: { model: p, voice: j.voice || j.voice_setting?.voice_id, text: j.text || j.prompt, lang: j.language_code || j.language_boost } });
     return json(res, 200, { audio: { url: 'http://127.0.0.1:9300/falaudio/tts.mp3', content_type: 'audio/mpeg' } });
   }

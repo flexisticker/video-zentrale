@@ -129,7 +129,8 @@ async function post(id, body, timeoutMs) {
   try {
     r = await fetch(urlOf(id) + '/chat/completions', { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
   } catch (e) { throw new CloudError(e.name === 'TimeoutError' ? 'antwortet nicht (Zeitüberschreitung)' : 'nicht erreichbar', 0); }
-  const text = await r.text();
+  let text;
+  try { text = await r.text(); } catch (e) { throw new CloudError(e.name === 'TimeoutError' ? 'antwortet nicht (Zeitüberschreitung)' : 'Verbindung abgebrochen', 0); }
   if (!r.ok) {
     let msg = text.slice(0, 300);
     try { const j = JSON.parse(text); msg = j.error?.message || j.detail || j.message || msg; if (typeof msg !== 'string') msg = JSON.stringify(msg).slice(0, 300); } catch { /* roh */ }

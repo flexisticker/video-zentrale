@@ -101,7 +101,8 @@ async function ollama(url, p, body, timeoutMs) {
   try {
     r = await fetch(url + p, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs) });
   } catch (e) { throw new Error(e.name === 'TimeoutError' ? 'Ollama antwortet nicht (Zeitüberschreitung)' : `Ollama nicht erreichbar (${url})`); }
-  const text = await r.text();
+  let text;
+  try { text = await r.text(); } catch (e) { throw new Error(e.name === 'TimeoutError' ? 'Ollama antwortet nicht (Zeitüberschreitung)' : 'Verbindung zu Ollama abgebrochen'); }
   if (!r.ok) {
     if (r.status === 404 && /not found/i.test(text)) throw new Error(`Modell „${body?.model}“ fehlt in Ollama – bitte dort laden (ollama pull ${body?.model}).`);
     throw new Error(`Ollama ${r.status}: ${text.slice(0, 200)}`);
