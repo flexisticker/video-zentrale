@@ -15,6 +15,7 @@ import * as profiles from './profiles.js';
 import * as ai from './ai.js';
 import * as autocut from './autocut.js';
 import * as kdenlive from './kdenlive.js';
+import * as narrate from './narrate.js';
 import * as whisper from './whisper.js';
 import * as fx from './cutfx.js';
 import * as thumbs from './thumbs.js';
@@ -128,6 +129,8 @@ function publicVideo(v) {
     imageVersion: v.image ? (v.imageAt || v.mtime) : v.thumbAt, hasImage: !!lib.imagePath(v),
     canRevise: ['short', 'long', 'summary'].includes(v.source?.kind) ? autocut.revisable(v) || true : undefined,
     canMirror: autocut.rerenderable(v) || true,
+    canKdenlive: autocut.rerenderable(v, { exportOnly: true }) || true,
+    canNarrate: autocut.narratable(v) || true,
     coverMode: cover.modeOf(v),
     rawInfo: v.source?.rawId && db().videos[v.source.rawId] ? (({ width, height, mirror }) => ({ width, height, mirror: !!mirror }))(db().videos[v.source.rawId]) : undefined,
     mirrorSiblings: v.source?.rawId && db().videos[v.source.rawId] ? autocut.childrenOf(db().videos[v.source.rawId]).length - 1 : !v.source ? autocut.childrenOf(v).length : 0,
@@ -373,6 +376,7 @@ async function api(req, res, url) {
       else if (v.revise?.state === 'queued') queue.cut++;
       if (v.rerender?.state === 'running') server.push({ id: v.id, kind: 'cut', name: name(v), step: '🪞 ' + (v.rerender.reason || 'Neu rechnen') + ': ' + (v.rerender.step || 'läuft'), progress: v.rerender.progress || 0 });
       if (v.kdenlive?.state === 'running') server.push({ id: v.id, kind: 'cut', name: name(v), step: '🎬 Kdenlive-Projekt: ' + (v.kdenlive.step || 'läuft'), progress: v.kdenlive.progress || 0 });
+      if (v.narr?.state === 'running') server.push({ id: v.id, kind: 'cut', name: name(v), step: '🎙️ Erzählstimme: ' + (v.narr.step || 'läuft'), progress: v.narr.progress || 0 });
       else if (v.rerender?.state === 'queued') queue.cut++;
       if (v.ai?.state === 'running') server.push({ id: v.id, kind: 'ai', name: name(v), step: 'KI schreibt Vorschläge' });
       else if (v.ai?.state === 'queued') queue.ai++;
@@ -624,6 +628,28 @@ async function api(req, res, url) {
       v.trash = { from, at: new Date().toISOString() }; saveNow();
       return send(res, 200, publicVideo(v));
     }
+    // Erzählstimme: Text vorschlagen lassen (Vorschau zum Ändern) bzw. Stimme erzeugen und als neue Fassung einbauen
+    if (sub === '/narr/script' && m === 'POST') {
+      const b = await readJson(req);
+      const why = autocut.narratable(v);
+      if (why) throw new HttpError(409, why);
+      const opts = {};
+      for (const k of ['style', 'amount']) if (b[k]) opts[k] = String(b[k]);
+      if (b.wish) opts.wish = String(b.wish).slice(0, 300);
+      if (typeof b.cuts === 'boolean') opts.cuts = b.cuts;
+      try {
+        const r = await autocut.narrationScript(v, opts);
+        const chars = r.lines.reduce((x, l) => x + l.text.length, 0);
+        return send(res, 200, { ...r, chars, cost: narrate.estimateCost(chars, b.voice || narrate.defaultsFor(profiles.effective(v)).voice) });
+      } catch (e) { throw new HttpError(502, e.message); }
+    }
+    if (sub === '/narr' && m === 'GET') {
+      return send(res, 200, { ...narrate.publicInfo(), defaults: narrate.defaultsFor(profiles.effective(v)), why: autocut.narratable(v), hasMusic: !!v.music });
+    }
+    if (sub === '/narr' && m === 'POST') {
+      try { autocut.enqueueNarration(v, await readJson(req)); } catch (e) { throw new HttpError(409, e.message); }
+      return send(res, 200, publicVideo(v));
+    }
     // Als Kdenlive-Projekt ablegen (Rohvideo-Ausschnitte, Einblendungen, Musik/Sounds auf eigenen Spuren)
     if (sub === '/kdenlive' && m === 'POST') {
       try { autocut.enqueueKdenlive(v); } catch (e) { throw new HttpError(409, e.message); }
@@ -783,7 +809,13 @@ async function api(req, res, url) {
   if (p === '/api/settings' && m === 'GET') {
     return send(res, 200, { settings: db().settings, youtube: { ...youtube.status(), analytics: !!db().youtube.analytics }, tiktok: { ...tiktok.status(), statsList: !!db().tiktok.statsList },
       ai: ai.status(), llm: llm.status(), cloud: cloud.status(), cut: autocut.status(), fal: thumbs.falStatus(), music: music.status(), helper: { waitHours: db().helper.waitHours || 12, mode: db().helper.mode || 'manual', released: helper.released() }, twitch: twitch.status(), stats: { enabled: stats.overview().enabled, lastRun: db().stats?.lastRun || '' },
-      profiles: profiles.list().map(profiles.publicProfile), version: VERSION });
+      narr: narrate.publicInfo(), profiles: profiles.list().map(profiles.publicProfile), version: VERSION });
+  }
+  if (p === '/api/narr' && m === 'GET') return send(res, 200, narrate.publicInfo());
+  if (p === '/api/narr/preview' && m === 'GET') {
+    const id = url.searchParams.get('voice') || '';
+    try { return sendFile(req, res, await narrate.preview(id), 'audio/mpeg'); }
+    catch (e) { throw new HttpError(e.credit ? 402 : 502, e.message); }
   }
   if (p === '/api/kdenlive' && m === 'GET') return send(res, 200, kdenlive.publicCfg());
   if (p === '/api/kdenlive' && m === 'POST') return send(res, 200, kdenlive.configure(await readJson(req)));

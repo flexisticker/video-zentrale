@@ -61,6 +61,8 @@ export function publicProfile(p) {
     camScenes: (p.camScenes || []).length,
     coverFrame: p.coverFrame || 'aus', captionStyle: p.captionStyle || 'auto', hookLook: p.hookLook || 'auto',
     logo: p.logo || null,
+    narrVoice: p.narrVoice || '', narrStyle: p.narrStyle || 'fragend', narrAmount: p.narrAmount || 'mittel', narrName: p.narrName || '', narrCompany: p.narrCompany || '',
+    narrMusic: p.narrMusic !== false, narrCaptions: p.narrCaptions !== false, narrAuto: !!p.narrAuto, narrCuts: p.narrCuts !== false, narrOrig: p.narrOrig || 'voll',
     category: p.category || '20', tags: p.tags || '', footer: p.footer || '',
     youtube: { connected: !!p.youtube?.refreshToken, channel: p.youtube?.channel || null },
     tiktok: { connected: !!p.tiktok?.refreshToken && (!p.tiktok.refreshExpires || Date.now() < p.tiktok.refreshExpires),
@@ -84,6 +86,13 @@ export function update(id, b) {
   if (b.captionStyle === 'auto' || STYLES[b.captionStyle]) p.captionStyle = b.captionStyle;
   if (b.hookLook === 'auto' || HOOK_LOOKS[b.hookLook]) p.hookLook = b.hookLook;
   if (b.clearScenes === true) p.camScenes = [];
+  // Erzählstimme (fal): Stimme, Stil, Menge, Anrede/Firma (leer = neutral), Musik, Untertitel, automatisch bei neuen Shorts
+  if (typeof b.narrVoice === 'string' && /^(eleven|minimax):[A-Za-z_0-9]{2,40}$/.test(b.narrVoice)) p.narrVoice = b.narrVoice;
+  if (['fragend', 'witzig', 'ruhig'].includes(b.narrStyle)) p.narrStyle = b.narrStyle;
+  if (['wenig', 'mittel', 'viel'].includes(b.narrAmount)) p.narrAmount = b.narrAmount;
+  for (const k of ['narrName', 'narrCompany']) if (k in b) p[k] = str(b[k], 60).replace(/[\u0000-\u001f]/g, '').trim();
+  for (const k of ['narrMusic', 'narrCaptions', 'narrAuto', 'narrCuts']) if (typeof b[k] === 'boolean') p[k] = b[k];
+  if (['voll', 'leise', 'aus'].includes(b.narrOrig)) p.narrOrig = b.narrOrig;
   if ('shorts' in b) p.shorts = b.shorts === null || b.shorts === '' ? undefined : Math.max(0, Math.min(10, Math.round(Number(b.shorts)) || 0));
   if (typeof b.music === 'boolean') p.music = b.music;
   if ('musicMood' in b && ['', 'episch', 'lustig', 'spannend', 'chillig', 'energisch', 'fröhlich', 'traurig'].includes(b.musicMood)) p.musicMood = b.musicMood;

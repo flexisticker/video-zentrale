@@ -500,6 +500,18 @@ selbst in YouTube Studio), TikTok = **Entwurf** im Posteingang (Kunde postet in 
   zuletzt Projekt-Tractor mit `kdenlive:projectTractor`. Vorlage: Kdenlive-Testdatei `tests/dataset/clip-ids.kdenlive` (v25.08.3) + `dev-docs/fileformat.md`.
   Geprüft: MCP `validate` 0 Fehler, `project_info`/`tracks`, `trim_clip` ändert → Kdenlive 23.08 öffnet direkt (ohne Hochstufen), melt-Render unverändert (26,2 s, −13,9 LUFS).
   MCP kennt Gruppen nicht → LIESMICH sagt Claude: Spiel/Facecam/Ton gleich ändern. MCP-`volume` will `gain` statt `level` (wir schreiben `level`, MLT kann beides).
+- 1.37.0 (28.11.2026): **Erzählstimme** (`server/narrate.js`, autocut `narrationScript/enqueueNarration/runNarration`, Warteschlange `{narr}`): Wörter der fertigen
+  Fassung (Langfassung/Kurzfassung über `mapWords`, Short per Whisper auf die Ausgabe) → Sprechpausen `speechGaps` (≥ 1,2 s, Anfang/Ende erzwungen) → `ai.narrationScript`
+  (Aufgabe 'texte', Stil fragend|witzig|ruhig, Menge, Name/Firma je Kanal, leer = neutral; **Regel Kunde: letzter Satz immer eine Frage zum Kommentieren** – fehlt sie,
+  hängt autocut eine an) + `cuts[]` (harte Schnitte, max. 25 %, ≥ 0,5 s, nicht im Wort, nicht erste 1,5 s/letzte 3 s → `cleanCuts`, Zeiten der Sätze per `afterCuts` verschoben,
+  Bild per fps+select, Ton aselect) → TTS über fal: `elevenlabs/tts/eleven-v4` (0,08 $/1000 Zeichen, `[tag] text`, voice, language_code de) bzw. `fal-ai/minimax/speech-2.8-hd`
+  (0,10 $, voice_setting.emotion), Nachweis `.txt` je Satz unter `/data/stimme/<id>-<ts>/` → −15 LUFS, Originalton `orig` voll|leise (−14 dB)|aus + Musik per sidechaincompress
+  geduckt, Musik nur wenn Fassung keine hat oder Originalton aus (`music.trackFor`, sonst `music.generate`) → neue Fassung „… – mit Stimme.mp4“ (revisionOf, `v.narration`).
+  Profil `narrVoice/Style/Amount/Name/Company/Music/Captions/Cuts/Orig/Auto`. Routen `GET /api/narr`, `GET /api/narr/preview?voice=` (402 bei Guthaben), `GET/POST /api/videos/:id/narr`,
+  `POST …/narr/script`. Guthaben leer → `credits.falError` → Warnung oben + `narr.credit`. Mock: fal-TTS in `test/mock.js` (`TEST_TTS`, `MOCK_FAL_NOCREDIT`).
+  Getestet (Mock): ElevenLabs/MiniMax, 80-s-Langfassung mit 2 Schnitten → 72 s + Original aus (nur Musik), Short mit Original leise (−13,5 dB), Guthaben leer, Dialog 1300/390 px.
+  **Nicht getestet:** echte fal-Stimmen (Aussprache Deutsch, Audio-Tags), echte KI-Texte/Schnittvorschläge (Mock-Ollama liefert Minimal-Antworten), Kinder im Hintergrund bei „leise“
+  (Stimme im Original wird mit leiser – echte Trennung ginge nur per Demucs auf dem PC, nicht gebaut).
 - **Regel (Kundenvorgabe 28.11.2026):** Alles in den Videos muss **gewerblich nutzbar** sein (Twitch-Bits = gewerblich). Schriften (OFL/Apache), Noto-Emoji (Apache 2.0) ok;
   KI-Musik/Sounds über fal (Sonilo): Recht hängt laut Sonilo vom Konto-Tarif ab – im Zweifel Herkunft/Lizenz festhalten. Eigene Musik (Epidemic) = Tarif des Kunden.
   Neue Effekte/Sounds/Musik nur aus gewerblich nutzbaren Quellen oder per fal erzeugen.

@@ -26,6 +26,7 @@ import * as analyse from './analyse.js';
 import * as helper from './helper.js';
 import * as facecam from './facecam.js';
 import * as kd from './kdenlive.js';
+import * as narr from './narrate.js';
 
 // Schnitt wartet auf die PC-Analyse (Grafikkarte noch nicht freigegeben) → später erneut versuchen
 class WaitForPc extends Error {}
@@ -887,6 +888,13 @@ async function runCut(v) {
     removed: Math.round(cut.reduce((s, [a, b]) => s + b - a, 0)), shorts: shorts.length };
   saveNow();
   if (c.moveRaw) lib.moveVideo(v, 'rohvideos');
+  // Kanal will automatisch eine Erzählstimme auf neuen Shorts → nach dem Schnitt einreihen (Text schreibt die KI im Auftrag)
+  for (const oid of outputs) {
+    const o = db().videos[oid];
+    if (o?.source?.kind === 'short' && narr.defaultsFor(profiles.effective(o)).auto && db().fal?.key) {
+      try { enqueueNarration(o, {}); } catch (e) { console.warn('[stimme] automatisch:', e.message); }
+    }
+  }
 }
 
 // ---------- Warteschlange ----------
@@ -933,7 +941,7 @@ async function next() {
   if (i < 0) { clearTimeout(windowTimer); if (queue.length) windowTimer = setTimeout(next, 60_000); return; }
   const [item] = queue.splice(i, 1);
   if (!item) return;
-  if (typeof item === 'object') return item.trailer ? runTrailer(item.trailer) : item.kdenlive ? runKdenlive(item.kdenlive) : item.rerender ? runRerender(item.rerender) : item.flip ? runFlip(item.flip) : ai.forVideo(item.revise, () => runRevision(item));
+  if (typeof item === 'object') return item.trailer ? runTrailer(item.trailer) : item.narr ? runNarration(item.narr) : item.kdenlive ? runKdenlive(item.kdenlive) : item.rerender ? runRerender(item.rerender) : item.flip ? runFlip(item.flip) : ai.forVideo(item.revise, () => runRevision(item));
   const id = item;
   priority.delete(id);
   running = id;
@@ -964,8 +972,9 @@ async function next() {
 // ---------- Neu rendern ohne Claude (Spiegeln, Text-Stil, Facecam-Korrektur) ----------
 // Gleicher Schnitt, gleiche Effekte, gleiche Musik – nur neu gerechnet; die Datei wird an Ort und Stelle ersetzt
 // (Titel, Texte, Titelbild bleiben). Bei Videos ohne Schnitt-Plan (eigene fertige Videos) wird die Datei selbst gespiegelt.
-export function rerenderable(v) {
+export function rerenderable(v, { exportOnly = false } = {}) {
   if (!v || v.missing) return 'Videodatei nicht gefunden.';
+  if (v.narration && !exportOnly) return 'Fassung mit Erzählstimme – Änderungen bitte an der Fassung ohne Stimme machen und die Stimme danach neu hinzufügen.';
   if (v.source?.kind === 'trailer') return 'Trailer bitte neu erstellen – gespiegelte Rohvideos werden dabei richtig übernommen.';
   if (['queued', 'running'].includes(v.rerender?.state) || ['queued', 'running'].includes(v.revise?.state)) return 'Wird gerade schon bearbeitet.';
   if (['uploading', 'queued', 'processing'].includes(v.yt?.state) || ['uploading', 'queued', 'processing'].includes(v.tt?.state)) return 'Wird gerade hochgeladen.';
@@ -1104,7 +1113,7 @@ async function runRerender(id) {
 // Das Projekt greift aufs Rohvideo zu (nichts fertig gerechnet außer Einblendungen und Effekt-Stücken), Musik/Sounds auf eigenen Spuren.
 // Rückweg: rendert Kdenlive ein Video in den Projektordner, übernimmt die Zentrale es für dieses Video (kdenliveTick).
 export function enqueueKdenlive(v) {
-  const why = rerenderable(v) || (['short', 'long', 'summary'].includes(v.source?.kind) ? '' : 'Nur für Shorts, Lang- und Kurzfassungen aus der Zentrale.');
+  const why = rerenderable(v, { exportOnly: true }) || (['short', 'long', 'summary'].includes(v.source?.kind) ? '' : 'Nur für Shorts, Lang- und Kurzfassungen aus der Zentrale.');
   if (why) throw new Error(why);
   if (['queued', 'running'].includes(v.kdenlive?.state)) throw new Error('Projekt wird gerade erstellt.');
   v.kdenlive = { ...v.kdenlive, state: 'queued', step: '', progress: 0, error: '' };
@@ -1202,7 +1211,7 @@ async function runKdenlive(id) {
   const made = [];
   try {
     if (!out) return;
-    const why = rerenderable(out);
+    const why = rerenderable(out, { exportOnly: true });
     if (why) throw new Error(why);
     const raw = db().videos[out.source.rawId];
     const file = lib.fileOf(raw);
@@ -1367,6 +1376,30 @@ async function runKdenlive(id) {
       proj = { w: W, h: H, fps, tracks, links: hasAudio ? links.map((x) => [{ track: iV1, at: x }, { track: iA1, at: x }]) : [] };
       if (src.kind === 'summary') notes.push('Die kurzen Ein-/Ausblendungen des Tons zwischen den Bausteinen sind nicht im Projekt.');
     }
+    // Erzählstimme (Fassung „mit Stimme“): eigene Tonspur, Musik dieser Fassung ggf. als Musik-Spur
+    if (out.narration?.clips?.length) {
+      const clips = [];
+      for (const [i, c] of out.narration.clips.entries()) {
+        if (!fs.existsSync(c.file)) continue;
+        const key = 'narr' + i;
+        const len = await probeSeconds(c.file);
+        bin.push({ key, resource: kd.pcPath(shareable(c.file)), frames: Math.max(2, kd.frames(len, proj.fps)), name: `Erzählstimme ${i + 1}` });
+        clips.push({ bin: key, in: 0, out: Math.max(2, kd.frames(len, proj.fps)) - 1, at: kd.frames(c.at, proj.fps), filters: [kd.fx.volume(c.gain || 0)] });
+      }
+      if (clips.length) proj.tracks.unshift({ type: 'audio', name: 'Erzählstimme', clips });
+      if (out.narration.music?.file && fs.existsSync(out.narration.music.file) && !proj.tracks.some((t) => t.name === 'Musik')) {
+        const len = await probeSeconds(out.narration.music.file);
+        bin.push({ key: 'nmusic', resource: kd.pcPath(shareable(out.narration.music.file)), frames: Math.max(2, kd.frames(len, proj.fps)), name: 'Musik – ' + path.basename(out.narration.music.file) });
+        const total = Math.max(...proj.tracks.flatMap((t) => t.clips.map((c) => c.at + c.out - c.in + 1)));
+        const lenF = kd.frames(len, proj.fps), mclips = [];
+        for (let at = 0; at < total && lenF > 1; at += lenF) mclips.push({ bin: 'nmusic', in: 0, out: Math.min(lenF, total - at) - 1, at, filters: [kd.fx.volume(out.narration.music.gain || 0)] });
+        proj.tracks.unshift({ type: 'audio', name: 'Musik', clips: mclips });
+      }
+      // Spur-Nummern der Verknüpfungen verschieben sich um die vorne eingefügten Spuren
+      const shift = proj.tracks.filter((t) => t.name === 'Erzählstimme' || (t.name === 'Musik' && t.clips[0]?.bin === 'nmusic')).length;
+      proj.links = (proj.links || []).map((pair) => pair.map((l) => ({ ...l, track: l.track + shift })));
+      notes.push('Die Erzählstimme liegt auf der Spur „Erzählstimme“ (Untertitel der Stimme sind nicht im Projekt).');
+    }
     // Rohvideo-Länge in Bildern der Projekt-Bildrate
     bin[0].frames = Math.max(2, kd.frames(raw.duration || (await probeSeconds(file)), proj.fps));
     if (proj.tracks.some((t) => t.name === 'Musik')) notes.push('Die Musik wird unter der Stimme nicht automatisch leiser (das macht die Zentrale beim Rechnen) – Lautstärke bei Bedarf selbst anpassen.');
@@ -1403,6 +1436,257 @@ async function runKdenlive(id) {
     if (out) { out.kdenlive = { ...out.kdenlive, state: 'error', error: e.message, step: '' }; saveNow(); }
   } finally {
     for (const f of fs.existsSync(TMP) ? fs.readdirSync(TMP) : []) if (f.includes('-kd-')) fs.rmSync(path.join(TMP, f), { force: true });
+    running = null;
+    afterRun?.();
+    next();
+  }
+}
+
+// ---------- Erzählstimme (KI-Stimme über fal in den Sprechpausen) ----------
+export function narratable(v) {
+  if (!v || v.missing) return 'Videodatei nicht gefunden.';
+  if (isRaw(v)) return 'Die Erzählstimme kommt auf fertige Videos (Shorts, Lang- und Kurzfassungen), nicht aufs Rohvideo.';
+  if (v.narration) return 'Diese Fassung hat schon eine Erzählstimme.';
+  if (['queued', 'running'].includes(v.narr?.state)) return 'Erzählstimme wird gerade erzeugt.';
+  if (['queued', 'running'].includes(v.rerender?.state) || ['queued', 'running'].includes(v.revise?.state)) return 'Wird gerade schon bearbeitet.';
+  if (['uploading', 'queued', 'processing'].includes(v.yt?.state) || ['uploading', 'queued', 'processing'].includes(v.tt?.state)) return 'Wird gerade hochgeladen.';
+  return '';
+}
+
+// Wörter der fertigen Fassung in ihrer eigenen Zeit (Lang-/Kurzfassung aus der Rohvideo-Abschrift, sonst die Datei selbst erkennen)
+async function outputWords(out, onStep) {
+  const src = out.source || {};
+  const raw = src.rawId && db().videos[src.rawId];
+  if ((src.kind === 'long' || src.kind === 'summary') && raw) {
+    const rawWords = whisper.loadWords(raw);
+    const keep = (src.kind === 'summary' ? src.parts : src.keep) || [];
+    if (rawWords?.length && keep.length) {
+      const parts = [...(src.teaser ? [{ a: src.teaser.at, b: src.teaser.at + src.teaser.len }] : []), ...keep.map(([a, b]) => ({ a, b }))];
+      return fx.mapWords(rawWords, parts);
+    }
+  }
+  let w = whisper.loadWords(out);
+  if (!w && cfg().whisper?.enabled !== false) {
+    onStep?.('Sprache erkennen');
+    try { w = await whisper.transcribe(lib.fileOf(out), out.id, (p) => onStep?.('Sprache erkennen', p)); whisper.saveTranscript(out, w); }
+    catch (e) { console.warn('[stimme] Spracherkennung:', e.message); w = []; }
+  }
+  return w || [];
+}
+
+// Sprechpausen: Lücken ohne Wörter (mind. 1,2 s). Gibt es am Anfang/Ende keine, darf die Stimme dort über den (dann leiseren) Ton sprechen.
+function speechGaps(words, duration) {
+  const raw = [];
+  let t = 0;
+  for (const w of words) { if (w.s - t >= 1.2) raw.push([t, w.s]); t = Math.max(t, w.e); }
+  if (duration - t >= 1.2) raw.push([t, duration]);
+  let gaps = raw.map(([a, b]) => ({ from: a + (a > 0 ? 0.2 : 0.1), to: b - 0.15 }));
+  if (!gaps.length || gaps[0].from > 1.5) gaps.unshift({ from: 0.1, to: Math.min(duration, 5), over: true });
+  if (gaps[gaps.length - 1].to < duration - 2) gaps.push({ from: Math.max(0, duration - 5), to: duration - 0.1, over: true });
+  // lange Videos: nur die längsten Pausen (Anfang und Ende bleiben)
+  if (gaps.length > 60) {
+    const first = gaps[0], last = gaps[gaps.length - 1];
+    const mid = gaps.slice(1, -1).sort((x, y) => (y.to - y.from) - (x.to - x.from)).slice(0, 58).sort((x, y) => x.from - y.from);
+    gaps = [first, ...mid, last];
+  }
+  return gaps.map((g, i) => ({ ...g, i: i + 1, chars: Math.max(20, Math.min(220, Math.floor((g.to - g.from) * 14))) })).filter((g) => g.to - g.from >= 0.8);
+}
+
+// Text schreiben lassen → Sätze mit Zeitpunkt (Sekunde in der fertigen Fassung)
+export async function narrationScript(out, opts = {}, onStep) {
+  const profile = profiles.effective(out);
+  const o = { ...narr.defaultsFor(profile), ...opts };
+  const file = lib.fileOf(out);
+  const duration = out.duration || (await probeVideoLen(file));
+  const words = await outputWords(out, onStep);
+  const gaps = speechGaps(words, duration);
+  const lines = [];
+  let line = [], t0 = null;
+  for (const w of words) { if (t0 == null) t0 = w.s; line.push(w.t); if (/[.!?…]$/.test(w.t) || line.length >= 12) { lines.push(`${t0.toFixed(1)}: ${line.join(' ')}`); line = []; t0 = null; } }
+  if (line.length) lines.push(`${t0.toFixed(1)}: ${line.join(' ')}`);
+  onStep?.('Text schreiben');
+  const r = await ai.forVideo(out.id, () => ai.narrationScript({ kind: out.source?.kind || 'short', duration, transcript: lines.join('\n').slice(0, 30000), gaps,
+    title: out.title || out.file, summary: out.ai?.summary || '', profile, style: o.style, amount: o.amount, name: o.name, company: o.company, wish: o.wish || '', cuts: o.cuts !== false }));
+  const res = r.lines.map((x) => { const g = gaps.find((y) => y.i === x.gap); return { at: Math.round(g.from * 10) / 10, text: x.text, mood: x.mood, max: g.chars }; })
+    .sort((a, b) => a.at - b.at);
+  // Abschluss ist immer eine Frage an die Zuschauer (Wunsch Kunde): fehlt sie, kommt eine passende Standardfrage in die letzte Pause
+  const end = gaps[gaps.length - 1];
+  const last = res[res.length - 1];
+  if (end && (!last || last.at < end.from - 0.05 || !/\?/.test(last.text))) {
+    const q = { fragend: 'Was hättet ihr an dieser Stelle gemacht? Schreibt\'s in die Kommentare!', witzig: 'Ehrlich jetzt – hättet ihr das besser gemacht? Ab in die Kommentare!',
+      ruhig: 'Wie würdet ihr das machen? Schreibt es gern in die Kommentare.' }[o.style] || 'Was meint ihr? Schreibt\'s in die Kommentare!';
+    if (last && last.at >= end.from - 0.05) res.pop();
+    res.push({ at: Math.round(Math.max(end.from, end.to - 4.5) * 10) / 10, text: q, mood: 'neugierig', max: end.chars, auto: true });
+  }
+  return { lines: res, cuts: cleanCuts(r.cuts || [], words, duration), engine: r.engine, duration };
+}
+
+// Harte Schnitte prüfen: nicht ins Wort, nicht in die ersten 1,5 s / letzten 3 s, keine Überlappung, zusammen höchstens 25 %
+function cleanCuts(cuts, words, duration) {
+  const out = [];
+  let total = 0;
+  for (const c0 of [...cuts].sort((a, b) => a.from - b.from)) {
+    let from = Math.max(1.5, Number(c0.from)), to = Math.min(duration - 3, Number(c0.to));
+    for (const w of words || []) {
+      if (w.s < from && w.e > from) from = w.e + 0.05;   // nicht mitten ins Wort
+      if (w.s < to && w.e > to) to = w.s - 0.05;
+    }
+    if (!(to - from >= 0.5) || out.some((x) => from < x.to && to > x.from)) continue;
+    if (total + (to - from) > duration * 0.25) break;
+    total += to - from;
+    out.push({ from: Math.round(from * 100) / 100, to: Math.round(to * 100) / 100, why: c0.why || '' });
+  }
+  return out;
+}
+// Zeitpunkt nach dem Herausschneiden (liegt er im Schnitt: auf den Schnitt)
+const afterCuts = (t, cuts) => cuts.reduce((x, c) => (t >= c.to ? x - (c.to - c.from) : t > c.from ? x - (t - c.from) : x), t);
+
+export function enqueueNarration(v, body = {}) {
+  const why = narratable(v);
+  if (why) throw new Error(why);
+  const clean = (t) => String(t || '').replace(/[\u0000-\u001f[\]<>{}\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const lines = Array.isArray(body.lines) ? body.lines.map((x) => ({ at: Math.max(0, Number(x.at) || 0), text: clean(x.text), mood: narr.MOODS[x.mood] ? x.mood : 'neugierig' }))
+    .filter((x) => x.text).slice(0, 80) : null;
+  const opts = {};
+  if (body.voice) opts.voice = narr.voice(body.voice).id;
+  for (const k of ['style', 'amount']) if (body[k]) opts[k] = String(body[k]);
+  if (narr.ORIG[body.orig]) opts.orig = body.orig;
+  for (const k of ['music', 'captions', 'cuts']) if (typeof body[k] === 'boolean') opts[k] = body[k];
+  if (body.wish) opts.wish = clean(body.wish);
+  const cuts = Array.isArray(body.cutList) ? body.cutList.map((c) => ({ from: Number(c.from), to: Number(c.to), why: clean(c.why) }))
+    .filter((c) => Number.isFinite(c.from) && Number.isFinite(c.to) && c.to - c.from >= 0.3).slice(0, 60) : null;
+  v.narr = { state: 'queued', step: '', progress: 0, error: '', at: new Date().toISOString(), lines, cuts, opts };
+  queue.push({ narr: v.id });
+  save();
+  next();
+}
+
+async function runNarration(id) {
+  const out = db().videos[id];
+  running = 'narr-' + id;
+  const step = (st, progress = 0) => { out.narr = { ...out.narr, state: 'running', step: st, progress: Math.round(progress) }; save(); };
+  const workDir = path.join(narr.DIR, `${id}-${Date.now()}`);
+  try {
+    if (!out) return;
+    const profile = profiles.effective(out);
+    const o = { ...narr.defaultsFor(profile), ...(out.narr?.opts || {}) };
+    const file = lib.fileOf(out);
+    const duration = out.duration || (await probeVideoLen(file));
+    let lines = out.narr?.lines;
+    let cuts = out.narr?.cuts || [];
+    if (!lines?.length) { const sc = await narrationScript(out, o, step); lines = sc.lines; cuts = sc.cuts; out.narr = { ...out.narr, lines, cuts }; }
+    if (!lines.length) throw new Error('Die KI hat keinen Text geschrieben.');
+    cuts = cleanCuts(cuts, null, duration);
+    const newDur = duration - cuts.reduce((x, c) => x + c.to - c.from, 0);
+    lines = lines.map((l) => ({ ...l, at: Math.max(0, afterCuts(l.at, cuts)) }));
+    // Stimme je Satz (über fal); Lautstärke auf etwa −15 LUFS bringen
+    const clips = [];
+    for (const [i, l] of lines.entries()) {
+      step(`Stimme ${i + 1}/${lines.length}`, 10 + (i / lines.length) * 55);
+      const f = path.join(workDir, `satz-${String(i + 1).padStart(2, '0')}.mp3`);
+      await narr.speak({ text: l.text, voiceId: o.voice, mood: l.mood, file: f });
+      const len = await probeSeconds(f);
+      const lufs = await integratedLufs(f);
+      clips.push({ file: f, text: l.text, at: l.at, len, gain: Number.isFinite(lufs) ? Math.max(-12, Math.min(18, -15 - lufs)) : 0 });
+    }
+    // Zeitplan: nicht überlappen, nicht übers Ende hinaus
+    let prevEnd = 0;
+    for (const c of clips) { c.at = Math.max(c.at, prevEnd + 0.15); if (c.at + c.len > newDur - 0.05) c.at = Math.max(prevEnd + 0.05, newDur - c.len - 0.05); prevEnd = c.at + c.len; }
+    // Musik auf Wunsch (nur wenn die Fassung noch keine hat)
+    let mus = null;
+    const hasAudio = (await signals.audioTracks(file)) > 0;
+    // Originalton: voll (wird unter der Stimme leiser), leise (−14 dB, z. B. Kinder/Lärm im Hintergrund) oder aus
+    const orig = narr.ORIG[o.orig] ? o.orig : 'voll';
+    const useOrig = hasAudio && orig !== 'aus';
+    if (o.music && (!out.music || orig === 'aus')) {
+      step('Musik besorgen', 68);
+      const kind = out.source?.kind === 'short' ? 'short' : 'long';
+      let t = null;
+      try { t = await music.trackFor({ profile, kind, seconds: newDur, idea: { mood: profile?.musicMood } }); }
+      catch (e) { if (/Guthaben/.test(e.message)) throw e; console.warn('[stimme] Musik:', e.message); }
+      if (!t && db().fal?.key) {
+        const prompt = [(profile?.musicStyle || 'modern instrumental background music'), 'instrumental only, no vocals, sits quietly under spoken voice'].join('. ');
+        const f = await music.generate({ prompt, seconds: newDur + 1, profileId: profile?.id, label: 'stimme' });
+        t = { file: f, kind: 'ai', name: path.basename(f), lufs: await music.measure(f) };
+      }
+      if (t) mus = { ...t, gain: music.levelDb(t, true) };
+    }
+    // Mischen: Originalton wird unter der Stimme leiser, Musik ebenso; Untertitel der Stimme (optional)
+    step('Mischen', 75);
+    fs.mkdirSync(TMP, { recursive: true });
+    const tmp = path.join(TMP, `${id}-stimme.mp4`);
+    const inputs = ['-i', file, ...clips.flatMap((c) => ['-i', c.file]), ...(mus ? ['-stream_loop', '-1', '-i', mus.file] : [])];
+    const fmt = 'aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo';
+    let g = '';
+    clips.forEach((c, i) => { const ms = Math.round(c.at * 1000); g += `[${i + 1}:a]${fmt},volume=${c.gain.toFixed(1)}dB,adelay=${ms}|${ms}[n${i}];`; });
+    g += clips.length > 1 ? `${clips.map((_, i) => `[n${i}]`).join('')}amix=inputs=${clips.length}:normalize=0:duration=longest,apad[nar];` : '[n0]apad[nar];';
+    // harte Schnitte: behaltene Abschnitte bildgenau auswählen (Bild und Ton), danach wie ein Video ohne Schnitte weiter
+    let vIn = '0:v', aIn = '0:a:0';
+    if (cuts.length) {
+      const fps = await probeFps(file);
+      const keep = []; let pos = 0;
+      for (const c of cuts) { if (c.from > pos) keep.push([pos, c.from]); pos = c.to; }
+      if (pos < duration) keep.push([pos, duration]);
+      const expr = keep.map(([a, b]) => `between(t,${a.toFixed(3)},${b.toFixed(3)})`).join('+');
+      g += `[0:v]fps=${fps},select='${expr}',setpts=N/(${fps}*TB)[vcut];`;
+      vIn = 'vcut';
+      if (useOrig) { g += `[0:a:0]aselect='${expr}',asetpts=N/SR/TB[acut];`; aIn = 'acut'; }
+    }
+    const keys = 1 + (useOrig ? 1 : 0) + (mus ? 1 : 0);
+    g += `[nar]asplit=${keys}${['[nk0]', '[nk1]', '[nk2]'].slice(0, keys).join('')};`;
+    const mixIn = [];
+    let k = 1;
+    if (useOrig) { g += `[${aIn}]${fmt}${orig === 'leise' ? ',volume=-14dB' : ''}[orig];[orig][nk${k++}]sidechaincompress=threshold=0.015:ratio=8:attack=15:release=350:makeup=1[duck];`; mixIn.push('[duck]'); }
+    mixIn.push('[nk0]');
+    if (mus) {
+      const mi = clips.length + 1;
+      g += `[${mi}:a]${fmt},atrim=0:${(newDur + 0.5).toFixed(2)},volume=${mus.gain.toFixed(1)}dB,afade=t=in:d=1,afade=t=out:st=${Math.max(0, newDur - 2).toFixed(2)}:d=2[m0];`
+        + `[m0][nk${k++}]sidechaincompress=threshold=0.015:ratio=6:attack=15:release=400:makeup=1[mus];`;
+      mixIn.push('[mus]');
+    }
+    g += `${mixIn.join('')}amix=inputs=${mixIn.length}:normalize=0:duration=longest,alimiter=limit=0.95[aout]`;
+    // Untertitel der Stimme (Wörter gleichmäßig über den Satz verteilt), im Stil des Videos
+    const short = out.source?.kind === 'short' || (out.height > out.width);
+    const withCaps = o.captions && short;
+    let assFile = null;
+    if (withCaps) {
+      const words = clips.flatMap((c) => { const ws = c.text.split(/\s+/).filter(Boolean); const d = c.len / Math.max(1, ws.length); return ws.map((t, j) => ({ s: c.at + j * d, e: c.at + (j + 1) * d, t })); });
+      assFile = path.join(TMP, `${id}-stimme.ass`);
+      fs.writeFileSync(assFile, buildStyledAss(words, { style: out.edit?.style || 'klassik', color: cfg().captions?.color, posY: 0.7, width: out.width || 1080, height: out.height || 1920 }));
+      g += `;[${vIn}]ass=${assFile}:fontsdir=${FONTS}[v]`;
+    } else if (cuts.length) g += `;[${vIn}]null[v]`;
+    const reencode = withCaps || cuts.length > 0;
+    const script = path.join(TMP, `${id}-stimme.filter`);
+    fs.writeFileSync(script, g);
+    const run = (venc) => ffmpeg([...inputs, '-filter_complex_script', script, '-map', reencode ? '[v]' : '0:v:0', '-map', '[aout]', ...(reencode ? venc : ['-c:v', 'copy']),
+      '-c:a', 'aac', '-b:a', '192k', '-t', newDur.toFixed(3), '-movflags', '+faststart', '-progress', 'pipe:1', '-y', tmp], progressFrom(newDur, (p) => step('Mischen', 75 + p * 0.22)));
+    const r = reencode ? await gpu.encodeWithFallback(run, { hq: true }) : await run([]);
+    for (const f of [script, assFile]) if (f) fs.rmSync(f, { force: true });
+    if (r.code !== 0) { keepLog(out, 'Erzählstimme', r, g); throw new Error('Mischen: ' + lastError(r)); }
+    const len = await probeVideoLen(tmp);
+    if (len < 1) throw new Error('Gemischte Datei ist leer.');
+    // Neue Fassung „… – mit Stimme“ neben dem Original (Original bleibt, wie bei Überarbeitungen)
+    const raw = out.source?.rawId ? db().videos[out.source.rawId] : null;
+    const base = path.parse(path.basename(out.file)).name;
+    const v = narr.voice(o.voice);
+    const nv = publish(tmp, `${base} – mit Stimme.mp4`, {
+      title: out.title, description: out.description, tags: out.tags, category: out.category, tiktok: out.tiktok, note: `${out.note || ''} Erzählstimme: ${v.name} (${narr.PROVIDERS[v.provider].name}, fal.ai).`.trim(),
+      source: out.source, edit: out.edit, music: out.music || (mus ? { kind: mus.kind, name: mus.name, mood: mus.mood || '' } : null), transcriptText: out.transcriptText || '',
+      width: out.width, height: out.height, duration: len, ai: out.ai, viral: out.viral,
+      revisionOf: out.id, revisionRoot: out.revisionRoot || out.id, revisionWish: 'Erzählstimme hinzugefügt' + (cuts.length ? ` + ${cuts.length} harte Schnitte` : ''),
+      revisionChanges: [...(orig !== 'voll' ? [orig === 'aus' ? '🔇 Originalton entfernt' : '🔉 Originalton leiser'] : []), ...cuts.map((c) => `✂️ ${c.from.toFixed(1)}–${c.to.toFixed(1)} s raus${c.why ? ': ' + c.why : ''}`), ...clips.map((c) => `🎙️ ${c.at.toFixed(1)} s: „${c.text}“`)],
+      narration: { voice: v.id, voiceName: v.name, provider: v.provider, style: o.style, at: new Date().toISOString(), dir: workDir,
+        clips: clips.map(({ file: f, at, len: l, gain, text }) => ({ file: f, at, len: l, gain, text })),
+        music: mus ? { file: mus.file, gain: mus.gain, name: mus.name } : null, chars: clips.reduce((x, c) => x + c.text.length, 0), cuts, orig },
+    }, raw);
+    if (!out.channel && profile?.id) { nv.channel = profile.id; nv.channelFrom = out.channelFrom || 'kanal'; }
+    out.narr = { ...out.narr, state: 'done', step: '', progress: 100, newId: nv.id, doneAt: new Date().toISOString() };
+    saveNow();
+  } catch (e) {
+    console.error('Erzählstimme', out?.file, e.message);
+    if (out) { out.narr = { ...out.narr, state: 'error', error: e.message, credit: !!e.credit, step: '' }; saveNow(); }
+  } finally {
+    for (const f of fs.existsSync(TMP) ? fs.readdirSync(TMP) : []) if (f.startsWith(`${id}-stimme`)) fs.rmSync(path.join(TMP, f), { force: true });
     running = null;
     afterRun?.();
     next();

@@ -446,3 +446,10 @@ a.statrow:hover { outline: 1px solid var(--line, rgba(255,255,255,.15)); }
   :root { --muted: #c9cede; --line: #5a6180; --field: #7a82a3; --text: #ffffff; }
   .chip, .count { color: var(--text); }
 }
+
+/* Erzählstimme */
+.narrlines { display: grid; gap: 8px; margin-top: 10px; }
+.narrline { border: 1px solid var(--line, #333); border-radius: 10px; padding: 8px; min-width: 0; }
+.narrline textarea { margin-top: 6px; }
+details.narrset { margin-top: 10px; }
+details.narrset > summary { cursor: pointer; font-weight: 600; }

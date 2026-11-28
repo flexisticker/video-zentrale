@@ -717,6 +717,48 @@ export async function rewriteTexts({ hook, items, transcript, title, wish, profi
     engine: r.engine };
 }
 
+// Erzählstimme: kurze Sätze für eine KI-Stimme in die Sprechpausen eines fertigen Videos (Shorts, Lang- und Kurzfassung)
+export async function narrationScript({ kind, duration, transcript, gaps, title, summary, profile, style = 'fragend', amount = 'mittel', name = '', company = '', wish = '', cuts = true }) {
+  const MOODS = ['neugierig', 'aufgeregt', 'lachend', 'ueberrascht', 'ruhig', 'fluesternd'];
+  const per = { wenig: 0, mittel: kind === 'short' ? 15 : 60, viel: kind === 'short' ? 8 : 25 }[amount] ?? 15;
+  const want = Math.max(2, Math.min(kind === 'short' ? 7 : 40, 2 + (per ? Math.floor(duration / per) : 0)));
+  const schema = { type: 'object', additionalProperties: false, required: ['lines'], properties: {
+    lines: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['gap', 'text', 'mood'], properties: {
+      gap: { type: 'integer', enum: gaps.length ? gaps.map((g) => g.i) : [0], description: 'Nummer der Sprechpause, in der der Satz gesprochen wird' },
+      text: { type: 'string', description: 'gesprochener Satz (Deutsch), höchstens so viele Zeichen wie bei der Pause angegeben' },
+      mood: { type: 'string', enum: MOODS } } } },
+    cuts: { type: 'array', description: 'harte Schnitte: Stellen, die aus dem Video herausfliegen (Sekunden im jetzigen Video)', items: { type: 'object', additionalProperties: false,
+      required: ['from', 'to', 'why'], properties: { from: { type: 'number' }, to: { type: 'number' }, why: { type: 'string', description: 'kurz, Deutsch' } } } } } };
+  if (cuts) schema.required = ['lines', 'cuts']; else delete schema.properties.cuts;
+  const styleText = { fragend: 'fragend und mitreißend: stellt den Zuschauern Fragen („Was glaubt ihr …?“, „Hättet ihr das geschafft?“), damit sie kommentieren',
+    witzig: 'witzig und frech, wie ein Kumpel, der mitguckt – mit Fragen an die Zuschauer', ruhig: 'ruhig und erklärend, freundlich, mit einer Frage an die Zuschauer am Ende' }[style] || style;
+  const text = [
+    'Du schreibst den Text für eine Erzählstimme (Off-Sprecher) über einem fertigen Video. Sprache: Deutsch, Social-Media-Ton, kurze Sätze.',
+    `Art: ${kind === 'short' ? 'Short (Hochformat, ' : kind === 'long' ? 'Langfassung (' : 'Kurzfassung ('}${Math.round(duration)} s). Kanal: ${profile?.name || ''}. ${profile?.aiStyle || ''}`,
+    `Stil: ${styleText}. Ziel: Interaktion – die Leute sollen antworten, kommentieren, abstimmen.`,
+    `Etwa ${want} Sätze: einer ganz am Anfang (neugierig machen, Frage), ${amount === 'wenig' ? 'keiner dazwischen' : 'einige an spannenden Stellen dazwischen'}, einer am Ende (Frage + Aufforderung zum Kommentieren).`,
+    name ? `Die Person im Video heißt „${name}“ – du darfst sie so nennen, aber nicht in jedem Satz.` : 'Nenne die Person im Video NIE beim Namen – bleib neutral („er“, „der Streamer“, „hier“ oder ganz ohne).',
+    company ? `Firma/Marke: „${company}“ – höchstens einmal nennen, nur wenn es natürlich passt (z. B. am Ende).` : 'Nenne keine Firma und keinen Kanalnamen.',
+    'Regeln: Der Sprecher redet NUR in den Sprechpausen (Liste unten), nie über die Person im Video. Jeder Satz muss in seine Pause passen (Zeichenzahl beachten).',
+    'Erzähle nichts nach, was man ohnehin hört – kommentiere, frage, baue Spannung auf. Keine erfundenen Fakten, keine Hashtags, keine Emojis, kein „Abonniert“-Betteln mehr als einmal.',
+    'Stimmung je Satz (mood) passend wählen. Pro Pause höchstens ein Satz.',
+    `PFLICHT: Der letzte Satz steht in der letzten Pause (Nummer ${gaps.length ? gaps[gaps.length - 1].i : 0}) und ist eine konkrete, leicht zu beantwortende Frage an die Zuschauer, auf die man gerne antwortet – zum Inhalt dieses Videos (Meinung, Tipp, eigene Erfahrung, „Was hättet ihr gemacht?“, „Team A oder Team B?“), dazu kurz „Schreibt's in die Kommentare!“. Keine Ja/Nein-Langweiler-Frage.`,
+    cuts ? `Sei kreativ: Du darfst harte Schnitte setzen (cuts) – langweilige Stellen, Wiederholungen, Leerlauf, lange Pausen ohne Action raus, Jump Cuts für Tempo, Spannung durch einen Schnitt direkt vor der Auflösung. Regeln: insgesamt höchstens ${Math.round(duration * 0.25)} s, jeder Schnitt mindestens 0,5 s, nie mitten in einem Satz (Satzzeiten unten beachten), nicht in den ersten 1,5 s und nicht in den letzten 3 s. Lieber wenige gute Schnitte als viele. Die Zeiten der Sätze (Pausen) beziehen sich auf das Video VOR den Schnitten.` : '',
+    wish ? `Wunsch des Creators: ${wish}` : '',
+    '', `Titel: ${title || '–'}`, summary ? `Worum es geht: ${summary}` : '',
+    '', 'Sprechpausen (Nummer | von–bis Sekunde | höchstens Zeichen):',
+    gaps.map((g) => `${g.i} | ${g.from.toFixed(1)}–${g.to.toFixed(1)} s | ${g.chars}`).join('\n') || '(keine)',
+    '', 'Gesprochenes im Video (Sekunde: Text):', transcript || '(kein Text erkannt – orientiere dich am Titel)',
+  ].filter((l) => l !== '').join('\n');
+  const r = await ask('texte', [{ type: 'text', text }], schema, { effort: 'low', maxTokens: 6000 });
+  const lines = (Array.isArray(r.out?.lines) ? r.out.lines : [])
+    .filter((x) => gaps.some((g) => g.i === x.gap) && String(x.text || '').trim())
+    .map((x) => ({ gap: x.gap, text: String(x.text).replace(/\s+/g, ' ').trim().slice(0, 300), mood: MOODS.includes(x.mood) ? x.mood : 'neugierig' }));
+  const cutList = cuts && Array.isArray(r.out?.cuts) ? r.out.cuts.map((c) => ({ from: Number(c.from), to: Number(c.to), why: String(c.why || '').slice(0, 120) }))
+    .filter((c) => Number.isFinite(c.from) && Number.isFinite(c.to) && c.to > c.from) : [];
+  return { lines, cuts: cutList, engine: r.engine };
+}
+
 export async function reviewClip(sheetFile, info = {}) {
   const text = [
     'Du bist Qualitätsprüfer für Shorts/TikTok. Hier ist ein Kontaktbogen des FERTIG geschnittenen Clips (12 Bilder in zeitlicher Folge, Sekunde oben links).',

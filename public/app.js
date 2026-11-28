@@ -1208,7 +1208,7 @@ function updateDetail(force) {
   if (v.hasTranscript !== detail.hasTranscript) { detail.hasTranscript = v.hasTranscript; renderTranscript(detail.transcriptBox, v); }
   const revSig = JSON.stringify([v.revise, v.edit, v.revisionOf, v.revisionKept, v.canRevise, v.folder]);
   if (force || revSig !== detail.revSig) { detail.revSig = revSig; renderRevise(detail.reviseBox, v); }
-  const mirSig = JSON.stringify([v.rerender, v.mirror, v.canMirror, v.mirrorSiblings, v.mtime, v.kdenlive]);
+  const mirSig = JSON.stringify([v.rerender, v.mirror, v.canMirror, v.mirrorSiblings, v.mtime, v.kdenlive, v.narr, v.canNarrate]);
   if (force || mirSig !== detail.mirSig) {
     // neu gerechnet → Video neu laden (gleiche Adresse, neue Datei)
     if (detail.mirSig && v.rerender?.state === 'done' && JSON.parse(detail.mirSig)[0]?.state !== 'done') detail.player.src = `/api/videos/${v.id}/file?v=${Math.round(v.mtime || Date.now())}`;
@@ -1516,7 +1516,7 @@ function kdenliveRow(v) {
       h('div', { class: 'bar-progress' }, h('i', { style: { width: (k.progress || 0) + '%' } })));
     return row;
   }
-  const btn = h('button', { class: 'btn small', disabled: v.canMirror !== true, title: v.canMirror === true ? '' : v.canMirror, onclick: make }, k.state === 'done' ? '🎬 Projekt neu erstellen' : '🎬 In Kdenlive bearbeiten');
+  const btn = h('button', { class: 'btn small', disabled: v.canKdenlive !== true, title: v.canKdenlive === true ? '' : v.canKdenlive, onclick: make }, k.state === 'done' ? '🎬 Projekt neu erstellen' : '🎬 In Kdenlive bearbeiten');
   row.append(h('div', { class: 'row', style: { alignItems: 'center', gap: '8px', flexWrap: 'wrap' } }, h('span', { class: 'hint' }, '🎬 Kdenlive'), btn));
   if (k.state === 'error') row.append(h('p', { class: 'err' }, 'Projekt ging nicht: ' + (k.error || 'unbekannter Fehler')));
   if (k.state === 'done' && k.project) {
@@ -1529,6 +1529,127 @@ function kdenliveRow(v) {
   }
   if (k.importedAt) row.append(h('p', { class: 'hint' }, `✂️ In Kdenlive bearbeitete Fassung übernommen (${fmtDate(k.importedAt)})`));
   return row;
+}
+
+function narrRow(v) {
+  const n = v.narr || {};
+  const row = h('div', { class: 'narrrow', style: { marginBottom: '8px' } });
+  if (v.narration) {
+    row.append(h('p', { class: 'hint' }, `🎙️ Fassung mit Erzählstimme (${v.narration.voiceName || 'KI-Stimme'}, ${(v.narration.clips || []).length} Sätze). Änderungen am Schnitt bitte an der Fassung ohne Stimme machen.`));
+    return row;
+  }
+  if (n.state === 'queued' || n.state === 'running') {
+    row.append(h('div', { class: 'status' }, '🎙️ Erzählstimme: ' + (n.state === 'queued' ? 'wartet …' : (n.step || 'läuft') + ' …') + (n.progress ? ` ${n.progress} %` : '')),
+      h('div', { class: 'bar-progress' }, h('i', { style: { width: (n.progress || 0) + '%' } })));
+    return row;
+  }
+  row.append(h('div', { class: 'row', style: { alignItems: 'center', gap: '8px', flexWrap: 'wrap' } }, h('span', { class: 'hint' }, '🎙️ Erzählstimme'),
+    h('button', { class: 'btn small', disabled: v.canNarrate !== true, title: v.canNarrate === true ? '' : v.canNarrate, onclick: () => narrDialog(v) }, '🎙️ Erzählstimme hinzufügen')));
+  if (n.state === 'error') row.append(h('p', { class: 'err' }, (n.credit ? '💳 ' : '') + 'Erzählstimme ging nicht: ' + (n.error || 'unbekannter Fehler')));
+  if (n.state === 'done' && n.newId) row.append(h('p', { class: 'hint' }, '✓ Fassung mit Stimme erstellt ', h('button', { class: 'btn small ghost', onclick: () => openDetail(n.newId) }, 'öffnen')));
+  return row;
+}
+
+async function narrDialog(v) {
+  let info;
+  try { info = await api('GET', `/api/videos/${v.id}/narr`); } catch (x) { toast(x.message, true); return; }
+  const d = info.defaults;
+  const close = () => { audio.pause(); modal.remove(); };
+  const audio = new Audio();
+  const voiceSel = h('select', {}, ['w', 'm'].map((g) => h('optgroup', { label: g === 'w' ? 'Weiblich' : 'Männlich' },
+    info.voices.filter((x) => x.gender === g).map((x) => h('option', { value: x.id, selected: x.id === d.voice }, `${x.name} – ${x.provider}`)))));
+  const playBtn = h('button', { class: 'btn small', onclick: async () => {
+    playBtn.disabled = true; playBtn.textContent = '⏳ lädt …';
+    try {
+      const r = await fetch(`/api/narr/preview?voice=${encodeURIComponent(voiceSel.value)}`, { headers: { 'X-Zentrale': '1' } });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Hörprobe ging nicht.');
+      audio.src = URL.createObjectURL(await r.blob()); await audio.play();
+    } catch (x) { toast(x.message, true); }
+    playBtn.disabled = false; playBtn.textContent = '▶ Probe hören';
+  } }, '▶ Probe hören');
+  const styleSel = h('select', {}, Object.entries(info.styles).map(([k, n]) => h('option', { value: k, selected: k === d.style }, n)));
+  const amountSel = h('select', {}, Object.entries(info.amounts).map(([k, n]) => h('option', { value: k, selected: k === d.amount }, n)));
+  const musicCb = h('input', { type: 'checkbox', checked: d.music && !info.hasMusic, disabled: info.hasMusic });
+  const capCb = h('input', { type: 'checkbox', checked: d.captions });
+  const origSel = h('select', {}, Object.entries(info.orig || {}).map(([k, n]) => h('option', { value: k, selected: k === (d.orig || 'voll') }, n)));
+  const cutsCb = h('input', { type: 'checkbox', checked: d.cuts !== false });
+  const cutsBox = h('div', { class: 'narrcuts' });
+  let cutRows = [];
+  const showCuts = (list) => {
+    cutRows = (list || []).map((c) => ({ c, cb: h('input', { type: 'checkbox', checked: true }) }));
+    cutsBox.replaceChildren(...(cutRows.length ? [h('label', {}, `✂️ Harte Schnitte (${cutRows.length}) – abwählen, was bleiben soll`),
+      ...cutRows.map(({ c, cb }) => h('label', { class: 'check hint' }, cb, `${c.from.toFixed(1).replace('.', ',')}–${c.to.toFixed(1).replace('.', ',')} s raus${c.why ? ' – ' + c.why : ''}`))] : []));
+  };
+  const musicTxt = h('span', {});
+  const musicLabel = () => { musicTxt.textContent = info.hasMusic && origSel.value !== 'aus' ? 'Musik: das Video hat schon Musik'
+    : info.hasMusic ? 'neue Musik dazu (die alte fällt mit dem Originalton weg)' : 'passende Musik dazu (eigene, sonst KI-Musik über fal)'; };
+  origSel.addEventListener('change', () => {
+    if (info.hasMusic) { musicCb.disabled = origSel.value !== 'aus'; musicCb.checked = origSel.value === 'aus'; }
+    musicLabel(); updCost();
+  });
+  musicLabel();
+  const wish = h('input', { placeholder: 'Wunsch (optional), z. B. „mehr über den Bosskampf“, „am Ende nach dem besten Moment fragen“' });
+  const rowsBox = h('div', { class: 'narrlines' });
+  const note = h('p', { class: 'hint' });
+  const MOODS = { neugierig: 'neugierig', aufgeregt: 'aufgeregt', lachend: 'lachend', ueberrascht: 'überrascht', ruhig: 'ruhig', fluesternd: 'flüsternd' };
+  let rows = [];
+  const addRow = (l = { at: 0, text: '', mood: 'neugierig' }) => {
+    const at = h('input', { type: 'number', step: '0.1', min: 0, value: l.at, style: { width: '80px' }, title: 'Sekunde im Video' });
+    const text = h('textarea', { rows: 2, value: l.text, placeholder: 'Satz der Stimme' });
+    const mood = h('select', {}, Object.entries(MOODS).map(([k, n]) => h('option', { value: k, selected: k === l.mood }, n)));
+    const r = { at, text, mood };
+    const el = h('div', { class: 'narrline' }, h('div', { class: 'row', style: { gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
+      h('span', { class: 'hint' }, 'ab'), at, h('span', { class: 'hint' }, 's'), mood,
+      h('button', { class: 'btn small ghost', onclick: () => { rows = rows.filter((x) => x !== r); el.remove(); updCost(); } }, '✕')), text);
+    text.addEventListener('input', updCost);
+    r.el = el; rows.push(r); rowsBox.append(el); updCost();
+  };
+  const voiceInfo = () => info.voices.find((x) => x.id === voiceSel.value);
+  function updCost() {
+    const chars = rows.reduce((x, r) => x + r.text.value.trim().length, 0);
+    const per = Object.values(info.prices).find((p) => p.name === voiceInfo()?.provider)?.perK || 0.08;
+    note.textContent = rows.length ? `${rows.length} Sätze, ${chars} Zeichen – Stimme ca. ${(chars / 1000 * per * 100).toFixed(1).replace('.', ',')} Cent${musicCb.checked ? ' + KI-Musik (falls keine eigene passt)' : ''}.` : '';
+  }
+  voiceSel.addEventListener('change', updCost); musicCb.addEventListener('change', updCost);
+  const genBtn = h('button', { class: 'btn', onclick: async () => {
+    genBtn.disabled = true; genBtn.textContent = '✍️ KI schreibt …';
+    try {
+      const r = await api('POST', `/api/videos/${v.id}/narr/script`, { style: styleSel.value, amount: amountSel.value, wish: wish.value, voice: voiceSel.value, cuts: cutsCb.checked });
+      rowsBox.replaceChildren(); rows = [];
+      for (const l of r.lines) addRow(l);
+      showCuts(cutsCb.checked ? r.cuts : []);
+      if (!r.lines.length) note.textContent = 'Die KI hat keinen Text geschrieben – Wunsch ändern und nochmal.';
+      toast(`Text vorgeschlagen${r.engine ? ' (' + r.engine + ')' : ''} – prüfen, ändern, dann Stimme erzeugen.`);
+    } catch (x) { toast(x.message, true); }
+    genBtn.disabled = false; genBtn.textContent = rows.length ? '🔄 Neu schreiben lassen' : '✍️ Text schreiben lassen';
+  } }, '✍️ Text schreiben lassen');
+  const goBtn = h('button', { class: 'btn primary', onclick: async () => {
+    const lines = rows.map((r) => ({ at: Number(r.at.value) || 0, text: r.text.value.trim(), mood: r.mood.value })).filter((l) => l.text);
+    try {
+      Object.assign(v, await api('POST', `/api/videos/${v.id}/narr`, { lines: lines.length ? lines : undefined, voice: voiceSel.value, style: styleSel.value, amount: amountSel.value,
+        music: musicCb.checked, captions: capCb.checked, wish: wish.value, orig: origSel.value, cuts: cutsCb.checked,
+        cutList: lines.length ? cutRows.filter((x) => x.cb.checked && cutsCb.checked).map((x) => x.c) : undefined }));
+      toast(lines.length ? 'Stimme wird erzeugt und eingebaut …' : 'KI schreibt den Text und erzeugt die Stimme …'); close(); await refresh(); updateDetail(true); pollActivity(); startPolling();
+    } catch (x) { toast(x.message, true); }
+  } }, '🎙️ Stimme erzeugen & einbauen');
+  const modal = h('div', { class: 'modal sheetmodal', onclick: (e) => { if (e.target === modal) close(); } },
+    h('div', { class: 'sheet narrow' }, h('button', { class: 'close', onclick: close, title: 'Schließen' }, '×'), h('h2', {}, '🎙️ Erzählstimme'),
+      h('p', { class: 'hint' }, 'Eine KI-Stimme spricht kurze, fragende Sätze in die Pausen, in denen niemand redet – damit die Leute kommentieren. Dein Original bleibt, es entsteht eine neue Fassung „– mit Stimme“.'),
+      info.why ? h('p', { class: 'err' }, info.why) : null,
+      !info.hasKey ? h('p', { class: 'err' }, 'Kein fal.ai-Schlüssel eingetragen (Einstellungen → Titelbilder & Fotos).') : null,
+      h('label', {}, 'Stimme'), h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', alignItems: 'center' } }, voiceSel, playBtn),
+      h('div', { class: 'two' }, h('div', {}, h('label', {}, 'Stil'), styleSel), h('div', {}, h('label', {}, 'Wie viel'), amountSel)),
+      h('label', { class: 'check' }, musicCb, musicTxt),
+      h('label', { class: 'check' }, capCb, 'Untertitel für die Stimme (Shorts)'),
+      h('label', { class: 'check' }, cutsCb, '✂️ harte Schnitte erlauben (KI schneidet langweilige Stellen raus)'),
+      h('label', {}, 'Originalton (Spiel, Mikro, Hintergrund)'), origSel,
+      h('p', { class: 'hint' }, 'Stören Geräusche im Hintergrund (z. B. Kinder), „leise“ oder „aus“ wählen. Bei „aus“ bleibt nur die Erzählstimme plus Musik.'),
+      h('label', {}, 'Wunsch an die KI'), wish,
+      h('div', { class: 'row', style: { marginTop: '10px', gap: '8px', flexWrap: 'wrap' } }, genBtn),
+      rowsBox, cutsBox, note,
+      h('div', { class: 'row', style: { marginTop: '10px', gap: '8px', flexWrap: 'wrap' } }, h('button', { class: 'btn small ghost', onclick: () => addRow({ at: 0, text: '', mood: 'neugierig' }) }, '+ Satz'), goBtn),
+      h('p', { class: 'hint' }, 'Ohne Text vorher? Dann schreibt die KI ihn beim Erzeugen selbst. Ist das fal-Guthaben leer, erscheint oben eine Warnung und hier eine Meldung.')));
+  document.body.append(modal);
 }
 
 function renderMirror(box, v) {
@@ -1557,6 +1678,8 @@ function renderMirror(box, v) {
   };
   // Als Kdenlive-Projekt weiterbearbeiten (Rückweg: in Kdenlive in den Projektordner rendern → Zentrale übernimmt)
   if (['short', 'long', 'summary'].includes(v.source?.kind)) kids.push(kdenliveRow(v));
+  // Erzählstimme (KI-Stimme über fal) – auf fertige Videos
+  if (v.canNarrate === true || v.narr || v.narration) kids.push(narrRow(v));
   // Text-Stil eines Shorts: andere Vorlage wählen → gleicher Schnitt, neu gerechnet
   if (v.source?.kind === 'short' && v.edit?.style && v.canMirror === true) {
     const cur = CAP.styles.find((x) => x.id === v.edit.style);
@@ -2007,12 +2130,34 @@ async function renderSettings() {
       (CAP.styles || []).map((x) => h('option', { value: x.id, selected: p.captionStyle === x.id }, `${x.name} – ${x.desc}`)));
     const lookSel = h('select', {}, h('option', { value: 'auto', selected: (p.hookLook || 'auto') === 'auto' }, 'KI wählt je Clip'),
       (CAP.looks || []).map((x) => h('option', { value: x.id, selected: p.hookLook === x.id }, x.name)));
+    const NI = st.narr || { voices: [], styles: {}, amounts: {} };
+    const nVoice = h('select', {}, h('option', { value: '' }, '– Standard –'), ['w', 'm'].map((g) => h('optgroup', { label: g === 'w' ? 'Weiblich' : 'Männlich' },
+      NI.voices.filter((x) => x.gender === g).map((x) => h('option', { value: x.id, selected: p.narrVoice === x.id }, `${x.name} – ${x.provider}`)))));
+    const nPlay = h('button', { class: 'btn small', onclick: async () => {
+      if (!nVoice.value) return toast('Erst eine Stimme wählen.', true);
+      nPlay.disabled = true;
+      try { const r = await fetch(`/api/narr/preview?voice=${encodeURIComponent(nVoice.value)}`, { headers: { 'X-Zentrale': '1' } });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Hörprobe ging nicht.');
+        const a = new Audio(URL.createObjectURL(await r.blob())); await a.play(); } catch (x) { toast(x.message, true); }
+      nPlay.disabled = false;
+    } }, '▶ Probe');
+    const nStyle = h('select', {}, Object.entries(NI.styles).map(([k, n]) => h('option', { value: k, selected: (p.narrStyle || 'fragend') === k }, n)));
+    const nAmount = h('select', {}, Object.entries(NI.amounts).map(([k, n]) => h('option', { value: k, selected: (p.narrAmount || 'mittel') === k }, n)));
+    const nName = h('input', { value: p.narrName || '', placeholder: 'leer = neutral (kein Name)' });
+    const nCompany = h('input', { value: p.narrCompany || '', placeholder: 'leer = keine Firma nennen' });
+    const nMusic = h('input', { type: 'checkbox', checked: p.narrMusic !== false });
+    const nCaps = h('input', { type: 'checkbox', checked: p.narrCaptions !== false });
+    const nAuto = h('input', { type: 'checkbox', checked: !!p.narrAuto });
+    const nCuts = h('input', { type: 'checkbox', checked: p.narrCuts !== false });
+    const nOrig = h('select', {}, Object.entries(NI.orig || {}).map(([k, n]) => h('option', { value: k, selected: (p.narrOrig || 'voll') === k }, n)));
     const coverSel = h('select', {}, Object.entries({ aus: 'aus', bild: 'als erstes Bild (unsichtbar beim Abspielen)', kurz: '0,4 Sekunden stehend' })
       .map(([k, n]) => h('option', { value: k, selected: (p.coverFrame || 'aus') === k }, n)));
     const save = run(() => api('PUT', '/api/profiles/' + p.id, { name: name.value, color: color.value, isDefault: def.checked || undefined,
       keywords: kw.value, aiStyle: style.value, category: cat.value, tags: tags.value, footer: footer.value,
       musicStyle: mStyle.value, musicMood: mMood.value, clipHints: clipHints.value, shorts: chShorts.value === '' ? null : Number(chShorts.value),
       hookStyle: hookSel.value, tempo: tempoSel.value, hookHint: hookHint.value, fxLevel: fxSel.value, fxImages: fxImg.checked, coverFrame: coverSel.value, captionStyle: capSel.value, hookLook: lookSel.value,
+      ...(nVoice.value ? { narrVoice: nVoice.value } : {}), narrStyle: nStyle.value, narrAmount: nAmount.value, narrName: nName.value, narrCompany: nCompany.value,
+      narrMusic: nMusic.checked, narrCaptions: nCaps.checked, narrAuto: nAuto.checked, narrCuts: nCuts.checked, narrOrig: nOrig.value,
       ...(isPro(p) ? { music: proMusic.checked } : {}) }), 'Kanal gespeichert.');
 
     // YouTube
@@ -2081,6 +2226,14 @@ async function renderSettings() {
       h('div', { class: 'two' }, h('div', {}, h('label', {}, '🖼 Titelbild vorne ins Video (beim Hochladen)'), coverSel),
         h('div', { class: 'hint', style: { marginTop: '22px' } }, 'Vorschauen (Shorts, TikTok, WhatsApp) zeigen dann dein Titelbild. Je Video änderbar.')),
       h('div', { class: 'two' }, h('div', {}, h('label', {}, '🎵 Musikstil für KI-Musik'), mStyle), h('div', {}, h('label', {}, 'Stimmung (Langfassung)'), mMood)),
+      h('details', { class: 'narrset' }, h('summary', {}, '🎙️ Erzählstimme (KI-Stimme über fal)'),
+        h('div', { class: 'two' }, h('div', {}, h('label', {}, 'Stimme'), h('div', { class: 'row', style: { gap: '6px', alignItems: 'center' } }, nVoice, nPlay)), h('div', {}, h('label', {}, 'Stil'), nStyle)),
+        h('div', { class: 'two' }, h('div', {}, h('label', {}, 'Wie viel'), nAmount), h('div', {}, h('label', {}, 'Originalton'), nOrig)),
+        h('div', { class: 'two' }, h('div', {}, h('label', {}, 'So darf sie dich nennen'), nName), h('div', {}, h('label', {}, 'Firma / Marke'), nCompany)),
+        h('label', { class: 'check' }, nMusic, 'Musik dazu, wenn das Video noch keine hat'),
+        h('label', { class: 'check' }, nCaps, 'Untertitel für die Stimme (Shorts)'),
+        h('label', { class: 'check' }, nCuts, '✂️ harte Schnitte erlauben'),
+        h('label', { class: 'check' }, nAuto, 'Neue Shorts automatisch mit Stimme (Text ohne Vorschau, kostet je Short ca. 3–10 Cent)')),
       h('p', { class: 'hint' }, `Eigene Titel: ${st.music?.counts?.[p.id] ?? 0} (Ordner musik\\${p.id} + musik)`),
       h('div', { class: 'row', style: { marginTop: '12px' } },
         h('button', { class: 'btn primary', onclick: save }, 'Speichern'),

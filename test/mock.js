@@ -121,6 +121,15 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { audio: a, audios: [a] });
   }
   if (p === '/falaudio/sfx.m4a') { res.writeHead(200, { 'Content-Type': 'audio/mp4' }); return res.end(require('fs').readFileSync(process.env.TEST_SFX || process.env.TEST_MUSIC)); }
+  // fal.ai: Sprachausgabe (ElevenLabs v4 / MiniMax) – liefert eine Test-MP3; MOCK_FAL_NOCREDIT=1 → Guthaben leer
+  if (p === '/elevenlabs/tts/eleven-v4' || p === '/fal-ai/minimax/speech-2.8-hd') {
+    if (req.headers.authorization !== 'Key fal-test') return json(res, 401, { detail: 'Unauthorized' });
+    if (process.env.MOCK_FAL_NOCREDIT) return json(res, 403, { detail: 'User is locked. Reason: Exhausted balance. Top up your balance at fal.ai/dashboard/billing.' });
+    const j = JSON.parse(b.toString() || '{}');
+    log.push({ tts: { model: p, voice: j.voice || j.voice_setting?.voice_id, text: j.text || j.prompt, lang: j.language_code || j.language_boost } });
+    return json(res, 200, { audio: { url: 'http://127.0.0.1:9300/falaudio/tts.mp3', content_type: 'audio/mpeg' } });
+  }
+  if (p === '/falaudio/tts.mp3') { res.writeHead(200, { 'Content-Type': 'audio/mpeg' }); return res.end(require('fs').readFileSync(process.env.TEST_TTS)); }
   if (p === '/fal-ai/nano-banana') {
     if (req.headers.authorization !== 'Key fal-test') return json(res, 401, { detail: 'Unauthorized' });
     log.push({ sticker: { prompt: JSON.parse(b.toString()).prompt.slice(0, 200) } });

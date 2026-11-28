@@ -1,5 +1,13 @@
 // Was ist neu – neueste Version oben. Bei jeder Auslieferung ergänzen (und package.json-Version erhöhen).
 export const CHANGELOG = [
+  { version: '1.37.0', date: '28.11.2026', items: [
+    '🎙️ Neu: „Erzählstimme hinzufügen“ bei Shorts, Lang- und Kurzfassungen. Eine KI-Stimme (weiblich oder männlich, über fal – ElevenLabs oder MiniMax) spricht kurze, fragende Sätze in die Pausen, damit die Leute kommentieren. Am Ende kommt immer eine Frage, auf die man gern antwortet. Vorher Text schreiben lassen, ändern, Stimme probehören.',
+    '✂️ Die KI darf dabei harte Schnitte setzen (langweilige Stellen raus, nie mitten im Satz) – im Fenster einzeln abwählbar.',
+    '🔇 Originalton voll, leise (−14 dB) oder aus – z. B. wenn Kinder oder Lärm im Hintergrund zu hören sind. Bei „aus“ bleiben nur Stimme und (neue) Musik.',
+    '🎵 Auf Wunsch passende Musik dazu (eigene, sonst KI-Musik über fal). Es entsteht eine neue Fassung „– mit Stimme“, das Original bleibt.',
+    '⚙️ Je Kanal einstellbar: Stimme, Stil, wie oft, wie sie dich nennt, Firma (leer = neutral), Originalton, Schnitte, Untertitel, automatisch für neue Shorts.',
+    '💳 Ist das fal-Guthaben leer, steht das oben in der Leiste und direkt am Video.',
+  ] },
   { version: '1.36.1', date: '28.11.2026', items: [
     '🎬 Kdenlive-Projekte jetzt im aktuellen Kdenlive-Format – damit kann auch Claude mit dem Kdenlive-MCP (Jemo69/kdenlive-mcp) auf deinem PC die Projekte lesen und ändern (Clips kürzen, verschieben, Effekte, Spuren).',
     'In der LIESMICH.txt im Projektordner stehen jetzt auch Hinweise für Claude (welche Spuren zusammengehören, Kdenlive vorher schließen).',
