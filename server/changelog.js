@@ -1,5 +1,12 @@
 // Was ist neu – neueste Version oben. Bei jeder Auslieferung ergänzen (und package.json-Version erhöhen).
 export const CHANGELOG = [
+  { version: '1.39.0', date: '30.11.2026', items: [
+    '🔒 Sicherheit: Über die öffentliche Info-Seite (/info) war mit einem Adress-Trick die ganze Zentrale von außen erreichbar. Geschlossen – seltsame Adressen (Backslash, kodierte Punkte, „..“) werden jetzt abgewiesen, unter /info gibt es nur noch die Info-Seiten.',
+    '🔑 Anmelde-Bremse neu: Fehlversuche werden je Adresse gezählt (auch hinter dem Proxy), bleiben nach einem Neustart erhalten, und die Sperre wird bei Wiederholung länger. Geräte, mit denen du dich schon angemeldet hast, werden nie dauerhaft ausgesperrt. Gilt auch beim Passwort ändern.',
+    '🍪 Über https ist das Anmelde-Cookie jetzt als „Secure“ markiert. Über die IP im Heimnetz (http) geht es weiter wie bisher.',
+    '🧾 Interne Fehler zeigen jetzt eine Fehler-ID statt technischer Einzelheiten (die stehen im Container-Log).',
+    '💾 Wiederherstellen prüft die Sicherung genauer (keine Pfade außerhalb der Video-Ordner, Schutz vor riesigen ZIP-Dateien).',
+  ] },
   { version: '1.38.1', date: '28.11.2026', items: [
     '🎙️ Erzählstimme: „The operation was aborted due to timeout“ behoben – fal.ai bekommt jetzt bis zu 5 Minuten je Satz, hängt es trotzdem, wird jeder Satz bis zu 3-mal versucht.',
     '💾 Fertige Sätze werden gemerkt: Beim nächsten Versuch (gleicher Text, gleiche Stimme) kostet der Satz nichts mehr.',

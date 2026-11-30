@@ -32,6 +32,7 @@ import * as sfx from './sfx.js';
 import * as credits from './credits.js';
 import * as org from './organize.js';
 import * as info from './info.js';
+import * as guard from './guard.js';
 import * as ai2 from './ai.js';
 import * as twitch from './twitch.js';
 import * as stats from './stats.js';
@@ -60,7 +61,7 @@ const scanAll = () => lib.scan().then(() => { ai.autoQueue(); autocut.autoQueue(
 autocut.onDone(() => scanAll().catch(() => {}));
 
 // ---------- Hilfen ----------
-class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+class HttpError extends Error { constructor(status, msg, headers) { super(msg); this.status = status; this.headers = headers; } }
 
 function send(res, status, body, headers = {}) {
   const isJson = typeof body !== 'string' && !Buffer.isBuffer(body);
@@ -92,7 +93,7 @@ function hashPassword(pw, salt = crypto.randomBytes(16).toString('hex')) {
 function cookies(req) {
   const out = {};
   for (const p of String(req.headers.cookie || '').split(';')) {
-    const i = p.indexOf('='); if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim());
+    const i = p.indexOf('='); if (i > 0) { try { out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); } catch { /* kaputter Cookie */ } }
   }
   return out;
 }
@@ -106,21 +107,23 @@ function currentSession(req) {
   return key;
 }
 
-function newSession(res) {
+const cookieFlags = (req) => 'HttpOnly; SameSite=Strict; Path=/' + (guard.isHttps(req) ? '; Secure' : '');
+
+function newSession(req, res) {
   const t = crypto.randomBytes(32).toString('hex');
   const now = Date.now();
   for (const [k, s] of Object.entries(db().sessions)) if (now - s.seen > SESSION_DAYS * 864e5) delete db().sessions[k];
   db().sessions[sha(t)] = { at: now, seen: now };
   saveNow();
-  res.setHeader('Set-Cookie', `vz_session=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_DAYS * 86400}`);
+  res.setHeader('Set-Cookie', `vz_session=${t}; ${cookieFlags(req)}; Max-Age=${SESSION_DAYS * 86400}`);
 }
 
-const fails = new Map(); // IP -> [Zeitpunkte]
+// Login-Bremse: je IP (hinter NPM aus X-Forwarded-For) + global, dauerhaft in db().authFails (guard.js)
 function checkLimit(ip) {
-  const list = (fails.get(ip) || []).filter((t) => Date.now() - t < 15 * 60e3);
-  fails.set(ip, list);
-  if (list.length >= 5) throw new HttpError(429, 'Zu viele Fehlversuche – 15 Minuten warten.');
+  const l = guard.locked(ip);
+  if (l) throw new HttpError(429, guard.LOCK_MSG, { 'Retry-After': String(l.wait) });
 }
+const passwordOk = (password, a) => !!a && typeof password === 'string' && password.length <= 1024 && guard.sameHex(hashPassword(password, a.salt).hash, a.hash);
 
 function publicVideo(v) {
   const strip = (s) => s && { ...s, history: undefined, historyCount: s.history?.length || 0 };
@@ -243,7 +246,7 @@ function imageExt(buf) {
 // ---------- Routen ----------
 async function api(req, res, url) {
   const p = url.pathname, m = req.method;
-  const ip = req.socket.remoteAddress || '';
+  const ip = guard.clientIp(req);
 
   if (p === '/api/health') return send(res, 200, { ok: true, version: VERSION });
 
@@ -302,18 +305,15 @@ async function api(req, res, url) {
     const { password } = await readJson(req);
     if (typeof password !== 'string' || password.length < 8) throw new HttpError(400, 'Passwort: mindestens 8 Zeichen.');
     db().auth = hashPassword(password);
-    newSession(res);
+    newSession(req, res);
     return send(res, 200, { ok: true });
   }
   if (p === '/api/login' && m === 'POST') {
     checkLimit(ip);
     const { password } = await readJson(req);
-    const a = db().auth;
-    const ok = a && typeof password === 'string'
-      && crypto.timingSafeEqual(Buffer.from(hashPassword(password, a.salt).hash, 'hex'), Buffer.from(a.hash, 'hex'));
-    if (!ok) { fails.get(ip).push(Date.now()); throw new HttpError(401, 'Passwort falsch.'); }
-    fails.delete(ip);
-    newSession(res);
+    if (!passwordOk(password, db().auth)) { guard.fail(ip, 'Anmeldung'); throw new HttpError(401, 'Passwort falsch.'); }
+    guard.success(ip);
+    newSession(req, res);
     return send(res, 200, { ok: true });
   }
 
@@ -322,13 +322,13 @@ async function api(req, res, url) {
 
   if (p === '/api/logout' && m === 'POST') {
     delete db().sessions[session]; saveNow();
-    res.setHeader('Set-Cookie', 'vz_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+    res.setHeader('Set-Cookie', `vz_session=; ${cookieFlags(req)}; Max-Age=0`);
     return send(res, 200, { ok: true });
   }
   if (p === '/api/password' && m === 'POST') {
+    checkLimit(ip);
     const { old, password } = await readJson(req);
-    const a = db().auth;
-    if (hashPassword(String(old || ''), a.salt).hash !== a.hash) throw new HttpError(400, 'Altes Passwort falsch.');
+    if (!passwordOk(String(old || ''), db().auth)) { guard.fail(ip, 'Passwort ändern'); throw new HttpError(400, 'Altes Passwort falsch.'); }
     if (typeof password !== 'string' || password.length < 8) throw new HttpError(400, 'Neues Passwort: mindestens 8 Zeichen.');
     db().auth = hashPassword(password);
     db().sessions = { [session]: db().sessions[session] };
@@ -1057,7 +1057,8 @@ async function api(req, res, url) {
 }
 
 function serveStatic(req, res, url) {
-  let rel = decodeURIComponent(url.pathname);
+  let rel;
+  try { rel = decodeURIComponent(url.pathname); } catch { return send(res, 400, 'Ungültige Adresse'); }
   if (rel === '/') rel = '/index.html';
   const file = path.normalize(path.join(PUBLIC, rel));
   if (!file.startsWith(PUBLIC + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
@@ -1072,17 +1073,35 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
-  const url = new URL(req.url, 'http://localhost');
+  // Erst die rohe Adresse prüfen (Pfad-Tricks wie /info\..\api\… an NPM vorbei), dann nach dem rohen Pfad verteilen.
+  if (guard.badRawPath(req.url)) return send(res, 400, 'Ungültige Adresse');
+  const rawPath = guard.rawPathOf(req.url);
+  let url;
+  try { url = new URL(req.url, 'http://localhost'); } catch { return send(res, 400, 'Ungültige Adresse'); }
+  if (url.pathname !== rawPath) return send(res, 400, 'Ungültige Adresse');
   try {
-    // öffentliche Info-Seiten (/info …) – ohne Anmeldung, in NPM als einziger Pfad nach außen freigegeben
-    if (info.handle(req, res, url)) return;
-    if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/oauth/')) await api(req, res, url);
+    // öffentliche Info-Seiten (/info …) – ohne Anmeldung, in NPM als einziger Pfad nach außen freigegeben.
+    // Alles, was roh mit /info beginnt, endet hier (nie API oder Oberfläche).
+    if (rawPath.startsWith('/info')) return info.handle(req, res, rawPath);
+    if (rawPath.startsWith('/api/') || rawPath.startsWith('/oauth/')) await api(req, res, url);
     else serveStatic(req, res, url);
   } catch (e) {
     const status = e.status || 500;
-    if (status === 500) console.error(e);
-    if (!res.headersSent) send(res, status, { error: status === 500 ? 'Interner Fehler: ' + e.message : e.message });
-    else res.destroy();
+    if (status !== 500) {
+      if (!res.headersSent) send(res, status, { error: e.message }, e.headers || {});
+      else res.destroy();
+      return;
+    }
+    // interner Fehler: Einzelheiten nur ins Protokoll, der Browser bekommt eine Fehler-ID
+    const errId = crypto.randomBytes(4).toString('hex');
+    console.error(`[fehler ${errId}] ${req.method} ${rawPath}:`, e);
+    if (!res.headersSent) {
+      // Angemeldete sehen weiter, was schiefging (ohne Pfade), Unangemeldete nur die ID
+      let msg = 'Interner Fehler (Fehler-ID ' + errId + ').';
+      let loggedIn = false; try { loggedIn = !!currentSession(req); } catch { /* egal */ }
+      if (loggedIn && e.message && !e.code) msg = 'Interner Fehler: ' + String(e.message).replace(/(?:\/[\w.\-–]+){2,}/g, '…').slice(0, 300) + ' (Fehler-ID ' + errId + ')';
+      send(res, 500, { error: msg, errorId: errId });
+    } else res.destroy();
   }
 });
 

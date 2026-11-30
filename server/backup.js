@@ -45,6 +45,7 @@ export function zip(entries) {
   return Buffer.concat([...locals, ...centrals, end]);
 }
 
+const MAX_UNZIP = 1024 ** 3, MAX_ENTRY = 512 * 1024 ** 2;   // entpackt höchstens 1 GB insgesamt, 512 MB je Datei
 export function unzip(buf) {
   let e = buf.length - 22;
   while (e >= 0 && buf.readUInt32LE(e) !== 0x06054b50) e--;
@@ -52,6 +53,7 @@ export function unzip(buf) {
   const count = buf.readUInt16LE(e + 10);
   let p = buf.readUInt32LE(e + 16);
   const out = new Map();
+  let total = 0;
   for (let i = 0; i < count; i++) {
     if (buf.readUInt32LE(p) !== 0x02014b50) throw new Error('Sicherungsdatei beschädigt.');
     const method = buf.readUInt16LE(p + 10), size = buf.readUInt32LE(p + 20), nameLen = buf.readUInt16LE(p + 28);
@@ -60,7 +62,16 @@ export function unzip(buf) {
     const lName = buf.readUInt16LE(local + 26), lExtra = buf.readUInt16LE(local + 28);
     const start = local + 30 + lName + lExtra;
     const raw = buf.slice(start, start + size);
-    out.set(name, method === 8 ? zlib.inflateRawSync(raw) : raw);
+    if (method === 8) {
+      // Schutz vor ZIP-Bomben: je Eintrag und insgesamt begrenzt
+      const left = MAX_UNZIP - total;
+      if (left <= 0) throw new Error('Sicherungsdatei zu groß beim Entpacken.');
+      let data;
+      try { data = zlib.inflateRawSync(raw, { maxOutputLength: Math.min(left, MAX_ENTRY) }); }
+      catch (e) { if (e.code === 'ERR_BUFFER_TOO_LARGE' || /maxOutputLength|too large/i.test(e.message)) throw new Error('Sicherungsdatei zu groß beim Entpacken.'); throw new Error('Sicherungsdatei beschädigt.'); }
+      total += data.length;
+      out.set(name, data);
+    } else { total += raw.length; out.set(name, raw); }
     p += 46 + nameLen + extra + comment;
   }
   return out;
@@ -124,6 +135,45 @@ export const fileOf = (name) => {
 
 export function remove(name) { const f = fileOf(name); if (f) fs.rmSync(f, { force: true }); }
 
+// Pfadfelder aus einer (fremden) Sicherung prüfen: nur relative Pfade ohne „..“ in den erlaubten Ordnern.
+// Ungültige Einträge werden verworfen (→ Liste für das Protokoll).
+const VIDEO_FOLDERS = ['eingang', 'eingang-profi', 'geschnitten', 'hochgeladen', 'rohvideos', 'papierkorb'];
+const cleanSeg = (x) => typeof x === 'string' && x.length <= 180 && !/^\.|[\u0000-\u001f<>:"\\|?*]/.test(x) && x !== '';
+export const safeRel = (rel, maxDepth = 6) => {
+  if (typeof rel !== 'string' || !rel || rel.length > 1000 || path.isAbsolute(rel) || rel.includes('\\')) return false;
+  const segs = rel.split('/');
+  return segs.length <= maxDepth && segs.every(cleanSeg);
+};
+export function sanitize(data) {
+  const dropped = [];
+  delete data.sessions; delete data.authFails;   // Sitzungen und Login-Bremse bleiben wie sie sind
+  const vids = data.videos && typeof data.videos === 'object' ? data.videos : {};
+  for (const [id, v] of Object.entries(vids)) {
+    const ok = /^[\w-]{1,64}$/.test(id) && v && typeof v === 'object' && VIDEO_FOLDERS.includes(v.folder) && safeRel(v.file)
+      && (v.image == null || v.image === '' || safeRel(v.image));
+    if (!ok) { dropped.push('Video ' + String(id).slice(0, 40)); delete vids[id]; continue; }
+    v.id = id;
+    if (v.trash && !VIDEO_FOLDERS.includes(v.trash.from)) v.trash = { ...v.trash, from: 'geschnitten' };
+  }
+  data.profiles = data.profiles.filter((p) => {
+    const ok = p && typeof p === 'object' && typeof p.id === 'string' && /^[\w-]{1,64}$/.test(p.id);
+    if (!ok) dropped.push('Kanal ' + String(p?.id).slice(0, 40));
+    return ok;
+  });
+  if (Array.isArray(data.photos)) data.photos = data.photos.filter((p) => {
+    const ok = p && typeof p.file === 'string' && /^[\w-]{1,64}\.(jpe?g|png|webp)$/i.test(p.file);
+    if (!ok) dropped.push('Foto ' + String(p?.file).slice(0, 40));
+    return ok;
+  });
+  const kd = data.kdenlive;
+  if (kd && Array.isArray(kd.items)) kd.items = kd.items.filter((x) => {
+    const ok = x && safeRel(String(x.dir || '').replace(/\\/g, '/')) && String(x.dir).replace(/\\/g, '/').startsWith('kdenlive/');
+    if (!ok) dropped.push('Kdenlive ' + String(x?.dir).slice(0, 40));
+    return ok;
+  });
+  return dropped;
+}
+
 // Wiederherstellen aus ZIP-Inhalt. Vorher wird der aktuelle Stand gesichert.
 export function restore(buf) {
   const files = unzip(buf);
@@ -132,6 +182,7 @@ export function restore(buf) {
   let data;
   try { data = JSON.parse(raw.toString('utf8')); } catch { throw new Error('zentrale.json ist beschädigt.'); }
   if (!data || typeof data !== 'object' || !Array.isArray(data.profiles) || typeof data.videos !== 'object') throw new Error('Sicherung unvollständig (Kanäle/Videos fehlen).');
+  const dropped = sanitize(data);
   const before = create('vor-wiederherstellung');
   for (const [name, content] of files) {
     const [folder, file, ...rest] = name.split('/');
@@ -143,7 +194,8 @@ export function restore(buf) {
   replace(data);
   db().backup = { ...db().backup, lastAt: keepBackup.lastAt, lastFile: keepBackup.lastFile, lastError: '' };
   saveNow();
-  return { before, videos: Object.keys(data.videos).length, profiles: data.profiles.length };
+  if (dropped.length) console.warn('[sicherung] beim Wiederherstellen verworfen (ungültige Pfade):', dropped.join(', '));
+  return { before, videos: Object.keys(data.videos).length, profiles: data.profiles.length, dropped: dropped.length };
 }
 
 export function status() { return { ...cfg(), dir: '/data/sicherung', list: list() }; }

@@ -171,13 +171,18 @@ function page(title, body) {
 <footer><div class="wrap">© ${new Date().getFullYear()} ${esc(c.company)}${c.imprintUrl ? ` · <a href="${esc(c.imprintUrl)}">Impressum</a>` : ''} · <a href="${P}/datenschutz">Datenschutz</a> · <a href="${P}/nutzungsbedingungen">Nutzungsbedingungen</a></div></footer></body></html>`;
 }
 
-// → true, wenn die Anfrage hier beantwortet wurde
-export function handle(req, res, url) {
-  const p = url.pathname.replace(/\/+$/, '') || '/';
-  if (p !== P && !p.startsWith(P + '/')) return false;
+// Beantwortet ALLES, was roh mit /info beginnt (index.js ruft nur dann auf). Seiten gibt es nur bei exakt
+// passendem rohen Pfad (ein Schrägstrich am Ende ist erlaubt), alles andere bekommt die 404-Seite – nie API/Oberfläche.
+const PAGES = new Set(['', '/nutzungsbedingungen', '/datenschutz', '/terms', '/privacy', '/style.css', '/icon.png']);
+export function handle(req, res, rawPath) {
+  const raw = String(rawPath || '');
+  const rest = raw.startsWith(P) ? raw.slice(P.length) : null;
+  const sub = rest == null ? null : rest.length > 1 && rest.endsWith('/') ? rest.slice(0, -1) : rest === '/' ? '' : rest;
+  const p = sub != null && PAGES.has(sub) ? P + sub : null;
   const html = (code, body) => { res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' }); res.end(req.method === 'HEAD' ? '' : body); };
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { Allow: 'GET, HEAD' }); res.end(); return true; }
-  if (p === P) html(200, page('Micha’s Video-Zentrale', aboutPage(esc)));
+  if (p == null) html(404, page('Nicht gefunden', `<h1>Seite nicht gefunden</h1>${nav(esc, '')}`));
+  else if (p === P) html(200, page('Micha’s Video-Zentrale', aboutPage(esc)));
   else if (p === P + '/nutzungsbedingungen') html(200, page('Nutzungsbedingungen – Micha’s Video-Zentrale', termsPage(esc)));
   else if (p === P + '/datenschutz') html(200, page('Datenschutz – Micha’s Video-Zentrale', privacyPage(esc)));
   else if (p === P + '/terms' || p === P + '/privacy') { res.writeHead(301, { Location: p.endsWith('terms') ? P + '/nutzungsbedingungen' : P + '/datenschutz' }); res.end(); }

@@ -531,6 +531,32 @@ selbst in YouTube Studio), TikTok = **Entwurf** im Posteingang (Kunde postet in 
   Audio-Download, die nicht im try lagen). narrate.js: `NARR_TIMEOUT_S` (Standard 300 s) für fal.run, Download 180 s, 5xx/429/Zeitüberschreitung = `retry` → bis 3 Versuche
   (5/10 s Pause), Zwischenspeicher `/data/stimme/cache/<sha1(stimme|stimmung|text)>.mp3` (+ .txt). runNarration-Fehler mit Schritt („Stimme 2/7: …“). cloud.js/llm.js: `r.text()`
   ebenfalls abgefangen. Mock: `MOCK_TTS_SLOW=n` (erste n TTS-Aufrufe hängen 5 s). Getestet: 1 hängender Aufruf → 2. Versuch ok; dauerhaft hängend → klare Meldung, Satz 1 aus Cache.
+- 1.39.0 (30.11.2026): **Sicherheit** (Prüfbericht 30.11.): `server/guard.js`.
+  - **/info-Pfad-Trick** (`/info\..\api\session`: nginx sieht `^~ /info` = öffentlich, Node-URL macht `\`→`/` und löst `..` auf → ganze API von außen).
+    `createServer`: `guard.badRawPath(req.url)` → 400 bei `\`, Steuerzeichen/Leerzeichen, `%5c/%2e/%2f/%00`, `//`, `/./`, `/../`, nicht mit `/` beginnend;
+    zusätzlich 400, wenn `new URL().pathname` ≠ roher Pfad. Verteilt wird nach dem **rohen** Pfad: alles, was mit `/info` beginnt (auch `/infoX`), endet in
+    `info.handle(req, res, rawPath)` (Seiten nur bei exakt passendem Pfad, sonst 404-Seite), API nur bei `/api/`, `/oauth/`.
+    Nachgestellt mit nginx 1.24 (`^~ /info` öffentlich, Rest deny): vorher 200 mit `/api/session`, jetzt 400. **Regel: neue öffentliche Pfade nie über
+    `new URL()`-Normalisierung entscheiden, immer nach dem rohen Pfad.**
+  - **NPM-Block für den Kunden (sicherer):** statt Custom Location `^~ /info` zwei Locations mit Access List „Öffentlich“: `location = /info` und
+    `location ^~ /info/` (darin `if ($request_uri ~ "\\\\|%5[cC]|%2[eE]") { return 400; }`), beide `proxy_pass http://192.168.1.10:8094;`.
+    In der NPM-Oberfläche: Custom Location `/info` → als Advanced-Block (siehe Antwort 30.11.) bzw. zwei Custom Locations `= /info` und `/info/`.
+  - **Login-Bremse** `guard.locked/fail/success` in `db().authFails {ips{<sha256-Kürzel der IP>: n, rounds, until}, global[], known{}}` (dauerhaft, IPs nur gehasht):
+    je IP 5 Fehlversuche → 15 Min., jede Runde doppelt (max. 24 Std.); global max. `LOGIN_GLOBAL_MAX` (30) Fehlversuche/Std. – danach nur noch Adressen mit früherem
+    Erfolg (`known`, 180 Tage, max. 20). Gilt für `/api/login` und `/api/password` (altes Passwort, `guard.sameHex` = timingSafeEqual). 429 + `Retry-After`.
+    IP: `guard.clientIp()` – X-Forwarded-For/X-Real-IP nur, wenn Socket-IP vertraut (`TRUST_PROXY`: leer = private Adressen, `none`, oder Liste/CIDR,
+    Kunde: `192.168.1.111` = NPM), dann letzte nicht vertraute Adresse der Kette (alle vertraut → die von NPM angehängte rechte).
+  - Cookie `Secure`, wenn `guard.isHttps(req)` (TLS oder `X-Forwarded-Proto: https` vom vertrauten Proxy); http über IP:8094 geht weiter.
+  - 500-Fänger: Fehler-ID (`[fehler <id>]` im Log), Unangemeldete nur „Interner Fehler (Fehler-ID …)“, Angemeldete die Meldung ohne Pfade (nicht bei System-Fehlern mit `code`).
+    Gewollte Meldungen laufen wie bisher über `HttpError` (≠ 500). Kaputte Cookies/`%zz` im Pfad → kein 500 mehr.
+  - Wiederherstellen: `backup.sanitize()` verwirft Videos mit ungültiger ID/`folder`/`file`/`image` (absolut, `..`, Punkt-Segmente, Backslash), Kanäle mit ungültiger ID,
+    Fotos, Kdenlive-Einträge außerhalb `kdenlive/`; `sessions`/`authFails` nie aus der Sicherung. Entpacken max. 512 MB je Datei / 1 GB gesamt (`maxOutputLength`).
+  - Dockerfile: yt-dlp fest `2026.11.23` + SHA-256 (aus `SHA2-256SUMS`, selbst nachgerechnet) per `sha256sum -c`. Neue Version: `YTDLP_VERSION` + `YTDLP_SHA256` zusammen ändern.
+  - **Offen (bewusst nicht geändert):** Rechenhelfer lädt uv, Ollama (`latest`), whisper.cpp-Releases und Modelle ohne Prüfsumme (nur über https von GitHub/huggingface) –
+    feste Versionen + `Get-FileHash` erst mit Test auf echtem Windows/PowerShell 5.1 einbauen.
+  - Getestet: curl direkt + über nginx (alt/neu), Bremse (5 → 429, andere IP frei, Spoof links ignoriert, global 30 → neue IP 429/bekannte 200, Neustart behält Sperre,
+    `TRUST_PROXY=none`), Secure-Cookie, Passwort ändern 5 → 429, Wiederherstellen mit `../../etc/passwd` (verworfen, `/file` 404) und 1,1-GB-Bombe (abgewiesen),
+    OAuth-Rückweg, Helfer-Route, Playwright (Login, falsches Passwort, Karten, Detail, Einstellungen). `test/ui.cjs` ist veraltet (scheitert an `.modal select`).
 - **Regel (Kundenvorgabe 28.11.2026):** Alles in den Videos muss **gewerblich nutzbar** sein (Twitch-Bits = gewerblich). Schriften (OFL/Apache), Noto-Emoji (Apache 2.0) ok;
   KI-Musik/Sounds über fal (Sonilo): Recht hängt laut Sonilo vom Konto-Tarif ab – im Zweifel Herkunft/Lizenz festhalten. Eigene Musik (Epidemic) = Tarif des Kunden.
   Neue Effekte/Sounds/Musik nur aus gewerblich nutzbaren Quellen oder per fal erzeugen.
