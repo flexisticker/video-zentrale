@@ -566,7 +566,7 @@ selbst in YouTube Studio), TikTok = **Entwurf** im Posteingang (Kunde postet in 
   Lockvögel `LECK-…` in alle geheimen Felder (key/secret/token/password…, auch Kanal- und Cloud-Anbieter, 23 Felder), alle GET-Routen aus index.js
   + alle `public/`-Dateien + `/info` mit und ohne Anmeldung → Treffer = Fehler. Ausnahme bewusst: `helper.token` (Einstellungen/Helfer-ZIP für den Besitzer).
   Ergebnis: **sauber**. Gegenprobe (absichtliches Leck in `ai.status()`) schlägt an. Läuft in der Action vor dem Docker-Build (auch ohne ffmpeg),
-  dazu `grep` nach Schlüssel-Mustern (sk-ant, AIza, gh*_, sk-, PRIVATE KEY, fal key-id:secret) in public/server/tools/rechenhelfer.
+  dazu `tools/geheim-check.sh` (gleiches Skript in allen Projekten: Schlüssel-Muster im Repo, Umgebungsvariablen im Browser-Code).
   Neue geheime Felder: Name auf key/secret/token/… enden lassen, sonst findet der Test sie nicht.
 - **Regel (Kundenvorgabe 28.11.2026):** Alles in den Videos muss **gewerblich nutzbar** sein (Twitch-Bits = gewerblich). Schriften (OFL/Apache), Noto-Emoji (Apache 2.0) ok;
   KI-Musik/Sounds über fal (Sonilo): Recht hängt laut Sonilo vom Konto-Tarif ab – im Zweifel Herkunft/Lizenz festhalten. Eigene Musik (Epidemic) = Tarif des Kunden.
