@@ -15,6 +15,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Sicherheit – keine Geheimnisse an den Browser (Checkliste Punkt 21)
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node test/geheim-leck.mjs
+          # Ausgelieferte Dateien dürfen keine Schlüssel-Muster enthalten (Anthropic, fal, Google, GitHub, OpenAI, private Schlüssel)
+          if grep -rnIE 'sk-ant-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{36}|sk-(proj-)?[A-Za-z0-9]{32,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9a-f]{32}' public/ server/ tools/rechenhelfer/; then
+            echo '::error::Möglicher Schlüssel in ausgelieferten Dateien gefunden'; exit 1
+          fi
       - name: Platz schaffen (CUDA-Build braucht viel Speicher)
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost

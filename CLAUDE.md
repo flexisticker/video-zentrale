@@ -16,6 +16,10 @@ nur mit Auth + Limit, Fremdtext in KI-Prompts als Daten behandeln (KI-Ausgabe ni
 verknüpfen, keine verwaisten DNS-Ziele, SSRF (Nutzer-URLs nicht auf LAN/localhost), Path Traversal/ZIP-Slip, Links nie aus Host-Header,
 keine Stacktraces/Interna an den Client, Clickjacking-Schutz (frame-ancestors), keine offenen Redirects, gleiche Fehlermeldung egal ob
 Benutzer existiert. Dazu: keine Shell mit Nutzertext, CSRF-Schutz, keine Secrets im Repo.
+**Punkt 21 (03.12.2026):** Keine Geheimnisse im Browser-Code oder in API-Antworten – auch nicht über Build-Variablen
+(`NEXT_PUBLIC_*`, `VITE_*`, `REACT_APP_*` werden beim Build fest ins JavaScript geschrieben, egal ob der Wert in Vercel/Unraid/.env steht).
+Schlüssel bleiben auf dem Server; der Browser bekommt höchstens `hasKey`/„…abcd“. Prüfung im fertigen Bundle bzw. in den Antworten
+gehört als fester CI-Schritt dazu (Zentrale: `test/geheim-leck.mjs` + Muster-Suche in `.github/workflows/docker.yml`).
 
 Keine Passwörter, Tokens oder API-Schlüssel hier eintragen. Kommunikation mit dem Kunden auf **Deutsch, Du-Form**
 (gleicher Kunde wie Flex-Studio / `flexisticker/tassenanimierer`, Unraid-Server `PowerServer` 192.168.1.10).
@@ -557,6 +561,13 @@ selbst in YouTube Studio), TikTok = **Entwurf** im Posteingang (Kunde postet in 
   - Getestet: curl direkt + über nginx (alt/neu), Bremse (5 → 429, andere IP frei, Spoof links ignoriert, global 30 → neue IP 429/bekannte 200, Neustart behält Sperre,
     `TRUST_PROXY=none`), Secure-Cookie, Passwort ändern 5 → 429, Wiederherstellen mit `../../etc/passwd` (verworfen, `/file` 404) und 1,1-GB-Bombe (abgewiesen),
     OAuth-Rückweg, Helfer-Route, Playwright (Login, falsches Passwort, Karten, Detail, Einstellungen). `test/ui.cjs` ist veraltet (scheitert an `.modal select`).
+- 03.12.2026 (ohne Versionssprung, nur Test/CI): **Checkliste Punkt 21 – Geheimnisse im Browser.** Zentrale hat keinen Build-Schritt
+  (`public/` wird unverändert ausgeliefert), Risiko also nur über API-Antworten/ausgelieferte Dateien. `test/geheim-leck.mjs`: frischer Datenordner,
+  Lockvögel `LECK-…` in alle geheimen Felder (key/secret/token/password…, auch Kanal- und Cloud-Anbieter, 23 Felder), alle GET-Routen aus index.js
+  + alle `public/`-Dateien + `/info` mit und ohne Anmeldung → Treffer = Fehler. Ausnahme bewusst: `helper.token` (Einstellungen/Helfer-ZIP für den Besitzer).
+  Ergebnis: **sauber**. Gegenprobe (absichtliches Leck in `ai.status()`) schlägt an. Läuft in der Action vor dem Docker-Build (auch ohne ffmpeg),
+  dazu `grep` nach Schlüssel-Mustern (sk-ant, AIza, gh*_, sk-, PRIVATE KEY, fal key-id:secret) in public/server/tools/rechenhelfer.
+  Neue geheime Felder: Name auf key/secret/token/… enden lassen, sonst findet der Test sie nicht.
 - **Regel (Kundenvorgabe 28.11.2026):** Alles in den Videos muss **gewerblich nutzbar** sein (Twitch-Bits = gewerblich). Schriften (OFL/Apache), Noto-Emoji (Apache 2.0) ok;
   KI-Musik/Sounds über fal (Sonilo): Recht hängt laut Sonilo vom Konto-Tarif ab – im Zweifel Herkunft/Lizenz festhalten. Eigene Musik (Epidemic) = Tarif des Kunden.
   Neue Effekte/Sounds/Musik nur aus gewerblich nutzbaren Quellen oder per fal erzeugen.
