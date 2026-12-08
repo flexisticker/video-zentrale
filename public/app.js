@@ -2124,10 +2124,10 @@ async function renderSettings() {
     const chShorts = h('input', { type: 'number', min: 0, max: 10, value: p.shorts ?? '', placeholder: 'Standard' });
     const hookSel = h('select', {}, Object.entries({ auto: 'KI entscheidet je Clip', preview: 'Höhepunkt vorweg + Zurückspulen', cold: 'direkt mitten rein', off: 'aus' })
       .filter(([k]) => !isPro(p) || k !== 'preview').map(([k, n]) => h('option', { value: k, selected: (p.hookStyle || 'auto') === k }, n)));
-    const tempoSel = h('select', {}, Object.entries({ aus: 'aus (nichts herausschneiden)', ruhig: 'ruhig (nur lange Pausen)', normal: 'normal (Pausen + „ähm“)', schnell: 'schnell (Jump Cuts + Zooms)' })
-      .map(([k, n]) => h('option', { value: k, selected: (p.tempo || 'normal') === k }, n)));
+    const tempoSel = h('select', {}, Object.entries({ auto: 'automatisch – die KI entscheidet je Clip nach dem Ton', aus: 'aus (nichts herausschneiden)', ruhig: 'ruhig (nur lange Pausen)', normal: 'normal (Pausen + „ähm“)', schnell: 'schnell (Jump Cuts + Zooms)' })
+      .map(([k, n]) => h('option', { value: k, selected: (p.tempo || 'auto') === k }, n)));
     const hookHint = h('input', { value: p.hookHint || '', placeholder: 'z. B. Reaktion zuerst; bei 3D-Druck: Ergebnis zuerst' });
-    const fxSel = h('select', {}, Object.entries({ aus: 'aus', dezent: 'dezent (wenige Emojis/Sounds)', normal: 'normal (+ Freeze, Zeitlupe, Zoom, Wackeln)', viel: 'viel (+ KI-Sticker)' })
+    const fxSel = h('select', {}, Object.entries({ auto: 'automatisch – die KI entscheidet je Clip nach dem Ton', aus: 'aus', dezent: 'dezent (wenige Emojis/Sounds)', normal: 'normal (+ Freeze, Zeitlupe, Zoom, Wackeln)', viel: 'viel (+ KI-Sticker)' })
       .map(([k, n]) => h('option', { value: k, selected: (p.fxLevel || 'normal') === k }, n)));
     const fxImg = h('input', { type: 'checkbox', checked: !!p.fxImages });
     const capSel = h('select', {}, h('option', { value: 'auto', selected: (p.captionStyle || 'auto') === 'auto' }, 'KI wählt je Clip passend'),
@@ -2296,6 +2296,8 @@ async function renderSettings() {
   const aAuto = h('input', { type: 'checkbox', checked: a.auto });
   const aTips = h('input', { type: 'checkbox', checked: a.autoTips !== false });
   const aScout = h('input', { type: 'checkbox', checked: a.scout !== false });
+  const aRegie = h('input', { type: 'checkbox', checked: a.regie !== false });
+  const aVoice = h('input', { type: 'checkbox', checked: a.voiceHook !== false });
   const aQc = h('input', { type: 'checkbox', checked: a.qc !== false });
   const aEffort = h('select', {}, [['max', 'Maximum – beste Schnitte (empfohlen, ca. 0,20–1 $ je Aufnahme)'], ['xhigh', 'Sehr hoch'], ['high', 'Hoch'], ['medium', 'Mittel – günstig, schneller']]
     .map(([k, n]) => h('option', { value: k, selected: (a.cutEffort || 'max') === k }, n)));
@@ -2310,14 +2312,16 @@ async function renderSettings() {
       h('li', {}, 'Ein Vorschlag kostet etwa 2–6 Cent (Claude Opus 5.5 schaut 6 Standbilder an).')),
     h('label', {}, 'API-Schlüssel'), aKey,
     h('label', { class: 'check' }, aAuto, 'Neue Videos unter „Zur Freigabe“ automatisch vorschlagen lassen'),
-    h('label', { class: 'check' }, aTips, '⚡ Viral-Tipps zu Einstieg und Schnitt einmal automatisch umsetzen (neue Fassung „v2“ zum Vergleichen, je Video ein weiterer KI-Aufruf)'),
+    h('label', { class: 'check' }, aRegie, '🎬 KI-Regie vor dem Rechnen: Ton festlegen (lustig, sachlich …), 3 Einstiege bauen und den stärksten nehmen – so entsteht je Short nur eine Fassung (ein weiterer KI-Aufruf je Short)'),
+    h('label', { class: 'check' }, aVoice, '🎙️ Gesprochener Einstieg: Die KI-Stimme sagt den ersten Satz, wenn am Anfang niemand spricht (fal.ai, ca. 0,5 Cent)'),
+    h('label', { class: 'check' }, aTips, '⚡ Mängel aus der Prüfung einmal automatisch beheben – die bessere Fassung bleibt, die andere geht in den Papierkorb'),
     h('label', { class: 'check' }, aScout, '👀 Die KI liest vor dem Schnitt die ganze Aufnahme und meldet starke Momente (findet auch leise Lacher; mit Claude ca. 0,10–0,30 $ je Aufnahme)'),
     h('label', { class: 'check' }, aQc, '✔ Fertige Clips prüfen lassen (Gesicht verdeckt? Untertitel lesbar? Action im Bild? – ca. 1 Cent je Clip)'),
     h('label', {}, '✂ Denkstufe beim Schneiden (Highlights, Kurzfassung, Überarbeiten)'), aEffort,
     h('p', { class: 'hint' }, 'Die KI wählt Anfang und Ende als ganze Sätze; je höher die Stufe, desto gründlicher prüft es Pointe, Zusammenhang und saubere Übergänge.'),
     h('label', {}, 'Allgemeine Hinweise an die KI'), aHints,
     h('div', { class: 'row', style: { marginTop: '12px' } },
-      h('button', { class: 'btn', onclick: run(() => api('POST', '/api/ai/config', { apiKey: aKey.value, auto: aAuto.checked, autoTips: aTips.checked, scout: aScout.checked, qc: aQc.checked, cutEffort: aEffort.value, hints: aHints.value }), 'Gespeichert.') }, 'Speichern'),
+      h('button', { class: 'btn', onclick: run(() => api('POST', '/api/ai/config', { apiKey: aKey.value, auto: aAuto.checked, autoTips: aTips.checked, regie: aRegie.checked, voiceHook: aVoice.checked, scout: aScout.checked, qc: aQc.checked, cutEffort: aEffort.value, hints: aHints.value }), 'Gespeichert.') }, 'Speichern'),
       a.configured ? h('button', { class: 'btn ghost danger', onclick: () => confirm('API-Schlüssel entfernen?') && run(() => api('POST', '/api/ai/config', { removeKey: true }), 'Schlüssel entfernt.')() }, 'Schlüssel entfernen') : null));
 
   // ----- Lokale KI (Ollama) -----
@@ -2576,6 +2580,7 @@ async function renderSettings() {
   const fModel = h('input', { value: fl.model });
   const fGen = h('input', { value: fl.genModel });
   const fAuto = cb(fl.autoThumb);
+  const fPer = h('input', { type: 'number', min: 0, max: 200, step: 1, value: Math.round((fl.perShort ?? 0.10) * 100), style: { width: '90px' } });
   const upLabel = h('select', {}, fl.labels.map((l) => h('option', { value: l }, l)));
   const upChannel = h('select', {}, h('option', { value: '' }, 'alle Kanäle'), st.profiles.map((p) => h('option', { value: p.id }, p.name)));
   const upInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', multiple: true, class: 'hidden', onchange: async (e) => {
@@ -2611,9 +2616,11 @@ async function renderSettings() {
     fl.configured ? h('p', { class: 'ok-text' }, `✓ eingerichtet · ${fl.count} freigestellt, ${fl.generated} KI-Titelbilder, ${fl.boosts} KI-Aufwertungen`) : h('p', { class: 'hint' }, 'Schlüssel von fal.ai (Dashboard → API Keys). Freistellen kostet nur Bruchteile eines Cents; „KI-Aufwertung“ eines Titelbilds je nach Modell einige Cent.'),
     h('label', {}, 'API-Schlüssel'), fKey,
     h('label', { class: 'check' }, fAuto, '✨ Für jedes neue Video automatisch ein KI-Titelbild erzeugen (ca. 4 Cent)'),
+    h('label', {}, 'Obergrenze je Short für KI-Elemente im Video (gesprochener Einstieg, Sticker) in Cent'), fPer,
+    h('p', { class: 'hint' }, '0 = keine KI-Elemente im Video. Musik und Titelbild zählen nicht dazu – die haben ihre eigenen Schalter.'),
     h('details', {}, h('summary', { class: 'hint' }, 'Modelle (fal.ai)'), h('label', {}, 'KI-Titelbild'), fGen, h('label', {}, 'KI-Aufwertung'), fModel),
     h('div', { class: 'row', style: { marginTop: '10px' } },
-      h('button', { class: 'btn', onclick: run(() => api('POST', '/api/fal/config', { key: fKey.value, model: fModel.value, genModel: fGen.value, autoThumb: fAuto.checked }), 'Gespeichert.') }, 'Speichern')));
+      h('button', { class: 'btn', onclick: run(() => api('POST', '/api/fal/config', { key: fKey.value, model: fModel.value, genModel: fGen.value, autoThumb: fAuto.checked, perShort: (Number(fPer.value) || 0) / 100 }), 'Gespeichert.') }, 'Speichern')));
 
   // ----- Rechenhelfer (PC) -----
   const hp = await api('GET', '/api/helper-config').catch(() => null);

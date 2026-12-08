@@ -28,7 +28,7 @@ const cfg = () => db().ai;
 
 export function status() {
   const c = cfg();
-  return { configured: !!c.apiKey, usable: canAsk('texte'), whyNot: canAsk('texte') ? '' : whyNot(), auto: c.auto, autoTips: c.autoTips !== false, qc: c.qc !== false, scout: c.scout !== false, cutEffort: cutEffort(), hints: c.hints, keyHint: c.apiKey ? '…' + c.apiKey.slice(-4) : '',
+  return { configured: !!c.apiKey, usable: canAsk('texte'), whyNot: canAsk('texte') ? '' : whyNot(), auto: c.auto, autoTips: c.autoTips !== false, regie: c.regie !== false, voiceHook: c.voiceHook !== false, qc: c.qc !== false, scout: c.scout !== false, cutEffort: cutEffort(), hints: c.hints, keyHint: c.apiKey ? '…' + c.apiKey.slice(-4) : '',
     spent: c.spent || 0, count: c.count || 0, blocked: claudeBlocked() };
 }
 
@@ -44,6 +44,8 @@ export function configure(b) {
   if (b.unblock === true) delete c.blocked;
   if (typeof b.auto === 'boolean') c.auto = b.auto;
   if (typeof b.autoTips === 'boolean') c.autoTips = b.autoTips;
+  if (typeof b.regie === 'boolean') c.regie = b.regie;
+  if (typeof b.voiceHook === 'boolean') c.voiceHook = b.voiceHook;
   if (typeof b.qc === 'boolean') c.qc = b.qc;
   if (typeof b.scout === 'boolean') c.scout = b.scout;
   if (CUT_EFFORTS.includes(b.cutEffort)) c.cutEffort = b.cutEffort;
@@ -492,11 +494,13 @@ const FX_SCHEMA = { type: 'array', description: 'Effekte im Clip (leer, wenn nic
     sticker: { type: 'string', description: 'bei kind=sticker: englische Idee für einen Comic-Sticker (z. B. "the person screaming in panic"), sonst leer' },
   } } };
 const FX_RULES = (level, stickers) => {
-  const L = fx.FX_LEVELS[level] || fx.FX_LEVELS.normal;
+  const auto = level === 'auto';
+  const L = auto ? fx.FX_LEVELS.viel : (fx.FX_LEVELS[level] || fx.FX_LEVELS.normal);
   if (!L.max) return 'Effekte: keine (gib fx als leere Liste).';
   const s = sfx.available();
   return [
-    `Effekte (fx) – du bist der Effekt-Regisseur. Stufe „${level}“: höchstens ${L.max} Effekte je Clip, erlaubt: ${L.kinds.filter((k) => k !== 'sticker' || stickers).join(', ')}.`,
+    auto ? `Effekte (fx) – du bist der Effekt-Regisseur und dosierst nach dem Ton: lustig/rage bis ${fx.FX_LEVELS.viel.max} Effekte, episch/spannend bis ${fx.FX_LEVELS.normal.max}, sachlich/entspannt/satisfying höchstens ${fx.FX_LEVELS.dezent.max} (nur ${fx.FX_LEVELS.dezent.kinds.join(', ')}). Arten insgesamt: ${L.kinds.filter((k) => k !== 'sticker' || stickers).join(', ')}.`
+      : `Effekte (fx) – du bist der Effekt-Regisseur. Stufe „${level}“: höchstens ${L.max} Effekte je Clip, erlaubt: ${L.kinds.filter((k) => k !== 'sticker' || stickers).join(', ')}.`,
     'Stimmig statt überladen: jeder Effekt sitzt GENAU auf einem echten Moment (Kill, Ausraster, Fail, Pointe, Ergebnis), mindestens 1,5 s Abstand, nicht in den ersten 1,5 s nach einer Hook-Vorschau.',
     'Arten: emoji = animiertes Emoji (Reaktion auf den Moment); sound = nur Soundeffekt; flash = weißer Blitz beim Einschlag; shake = Bild wackelt kurz;',
     'punch = schneller Zoom-Punch; freeze = Standbild 1 s mit kurzem Text (z. B. „WARTE …“, „OH NEIN“) vor der Auflösung; replay = Zeitlupen-Wiederholung des Höhepunkts;',
@@ -598,6 +602,75 @@ export async function scoutMoments(v, sents, profile, { signals = '', wish = '',
 
 // Aus Kandidaten-Stellen eines Rohvideos die besten Shorts wählen.
 // cands: [{start, end, why[]}] (Sekunden); opts.sents = nummerierte Sätze mit Tonfall-Markern (signals.annotate)
+// KI-Regie: der Ton eines Clips steuert Effekt-Menge, Tempo, Hook-Look und den Stil der Erzählstimme (wenn am Kanal „automatisch“ steht)
+export const TONES = {
+  lustig: { name: 'lustig', desc: 'Lacher, Fails, Albernheit', fx: 'viel', tempo: 'schnell', hookLook: 'banner', narr: 'witzig' },
+  rage: { name: 'Rage', desc: 'Ausraster, Frust, laut', fx: 'viel', tempo: 'schnell', hookLook: 'banner', narr: 'witzig' },
+  episch: { name: 'episch', desc: 'großer Sieg, Clutch, Gänsehaut', fx: 'normal', tempo: 'normal', hookLook: 'umriss', narr: 'fragend' },
+  spannend: { name: 'spannend', desc: 'offene Frage, knappe Situation', fx: 'normal', tempo: 'normal', hookLook: 'kasten', narr: 'fragend' },
+  sachlich: { name: 'sachlich', desc: 'Erklärung, Tipp, Ergebnis, Werkstatt', fx: 'dezent', tempo: 'ruhig', hookLook: 'kasten', narr: 'erzaehler' },
+  entspannt: { name: 'entspannt', desc: 'ruhig, gemütlich, Plauderton', fx: 'dezent', tempo: 'ruhig', hookLook: 'neon', narr: 'ruhig' },
+  satisfying: { name: 'satisfying', desc: 'zusehen ist der Reiz (Druck, Ablauf, Vorher/Nachher)', fx: 'dezent', tempo: 'aus', hookLook: 'kasten', narr: 'erzaehler' },
+};
+const TONE_IDS = Object.keys(TONES);
+const TONE_RULES = 'TON (tone) – du bist der Regisseur und entscheidest je Clip selbst, was er ist: ' + TONE_IDS.map((k) => `${k} (${TONES[k].desc})`).join('; ')
+  + '. Der Ton bestimmt alles Weitere: lustig/rage = viele Effekte, schnelles Tempo, freche Texte; episch/spannend = wenige, gezielte Effekte; sachlich/entspannt/satisfying = fast keine Effekte, ruhige Texte, nichts Albernes.';
+const RETENTION_RULES = [
+  'BINDUNG (Zuschauer halten): 1) Das allererste Bild muss schon etwas zeigen (Bewegung, Gesicht, Ergebnis) – nie ein leerer oder stehender Anfang. 2) Gesprochen wird innerhalb der ersten halben Sekunde, oder der Hook-Text trägt den Einstieg.',
+  '3) Keine Strecke über 9 Sekunden ohne Ereignis (Effekt, Schnitt, Pointe) – bei lustig/rage/episch/spannend. 4) Der Hook-Text verrät die Auflösung NICHT, er stellt die Frage („Schafft er das?“, „Das ging schief …“).',
+  '5) Ende: direkt nach Pointe/Reaktion; wenn möglich so, dass das letzte Bild zum ersten passt (Schleife).',
+].join(' ');
+
+// KI-Regie vor dem Rechnen: sieht die ersten Sekunden und den Höhepunkt dicht bebildert, baut 3 Einstiege, wählt den stärksten,
+// legt Ton, gesprochenen Hook (KI-Stimme) und Schluss fest. → { tone, hook, hookScore, hookWhy, voiceHook, end, startAt, engine }
+export async function directShort({ v, s, sents, profile, sheets = [], said = '', voiceOk = false, retry = null }) {
+  const hk = { type: 'object', additionalProperties: false, required: ['mode', 'at', 'len', 'text', 'score'], properties: {
+    ...HOOK_SCHEMA.properties, score: { type: 'integer', description: 'ehrlich 1–10: Wie sicher bleibt ein Fremder nach 2 Sekunden dran?' } } };
+  const schema = { type: 'object', additionalProperties: false, required: ['tone', 'hooks', 'best', 'why', 'startSentence', 'voiceHook', 'endMode', 'endText'], properties: {
+    tone: { type: 'string', enum: TONE_IDS },
+    hooks: { type: 'array', description: 'genau 3 deutlich verschiedene Einstiege', items: hk },
+    best: { type: 'integer', description: 'Nummer (1–3) des stärksten Einstiegs' },
+    why: { type: 'string', description: 'ein Satz: warum dieser Einstieg gewinnt bzw. was am Anfang noch schwach ist' },
+    startSentence: { type: 'integer', description: 'Nummer des Satzes (S…), mit dem der Clip besser beginnt (höchstens 8 s früher/später als jetzt); 0 = Start bleibt' },
+    voiceHook: { type: 'string', description: 'Ein Satz (höchstens 9 Wörter), den eine KI-Stimme in der ersten Sekunde spricht – nur wenn im Einstieg niemand spricht und es den Clip stärker macht; sonst leer' },
+    endMode: { type: 'string', enum: ['pointe', 'frage', 'schleife'], description: 'pointe = endet auf der Pointe; frage = in den letzten 2 Sekunden eine Frage einblenden; schleife = letztes Bild passt zum ersten' },
+    endText: { type: 'string', description: 'bei „frage“: die eingeblendete Frage an die Zuschauer, höchstens 6 Wörter; sonst leer' },
+  } };
+  const text = [
+    'Du bist Regisseur für Shorts/TikTok und prüfst den Schnittplan EINES Clips, bevor er gerechnet wird. Es geht um die ersten 3 Sekunden – dort entscheidet sich, ob jemand weiterwischt.',
+    `Kanal: ${profile?.name || ''}. ${profile?.aiStyle || ''}`,
+    `Clip: Sekunde ${s.start.toFixed(1)}–${s.end.toFixed(1)} der Aufnahme (${Math.round(s.end - s.start)} s), Titel „${s.title || ''}“. Warum gewählt: ${s.reason || '–'}`,
+    `Bisher geplanter Einstieg: ${s.hook ? `${s.hook.mode}, stärkster Moment bei Sekunde ${Number(s.hook.at).toFixed(1)}, Text „${s.hook.text || ''}“` : 'keiner'}.`,
+    retry ? `ACHTUNG: Der letzte Vorschlag war zu schwach (${retry.score}/10: ${retry.why}). Finde grundlegend andere Einstiege – anderer Moment, andere Frage, anderer Start.` : '',
+    TONE_RULES,
+    'Baue 3 deutlich verschiedene Einstiege (hooks): preview = stärksten Moment 1–2,5 s vorweg zeigen und zurückspulen; cold = direkt kurz vor dem Moment beginnen; none = der Anfang ist schon stark, nur Text.',
+    'Bewerte jeden ehrlich (score) und wähle den besten (best). Hook-Text: höchstens 5 Wörter, Deutsch, macht neugierig, verrät die Auflösung nicht, passt zum Ton (sachlich = nüchtern, lustig = frech).',
+    RETENTION_RULES,
+    voiceOk ? 'voiceHook: Eine KI-Stimme kann den ersten Satz sprechen (z. B. „Schaut mal, was hier gleich passiert.“). Nutze das nur, wenn in den ersten 2 Sekunden niemand spricht – sonst leer lassen. Keine Namen, keine erfundenen Fakten.' : 'voiceHook: nicht verfügbar – leer lassen.',
+    'Schluss: „frage“ nur, wenn eine echte, leicht zu beantwortende Frage zum Clip passt (lädt zum Kommentieren ein); bei lustig/rage meist „pointe“.',
+    sheets.length ? `Bilder (Sekunde der Aufnahme oben links): 1) die ersten 3 Sekunden des Clips, dicht${sheets.length > 1 ? '; 2) der bisher geplante stärkste Moment ±1,5 s' : ''}${sheets.length > 2 ? '; 3) der ganze Clip im Überblick' : ''}.` : 'Keine Bilder verfügbar – entscheide nach dem Gesprochenen.',
+    '', 'Gesprochenes rund um den Clip (nummerierte Sätze mit Zeit, in Klammern gemessene Signale):', said || '(nichts erkannt)',
+  ].filter((l) => l !== '').join('\n');
+  const content = [{ type: 'text', text }];
+  for (const f of sheets) { try { content.push(vision.asImage(f)); } catch { /* Bild fehlt */ } }
+  const r = await ask('schnitt', content, schema, { effort: 'medium', maxTokens: 6000 });
+  const o = r.out || {};
+  const list = (Array.isArray(o.hooks) ? o.hooks : []).filter((h) => h && typeof h === 'object');
+  const pick = list[Math.max(1, Math.min(list.length, Math.round(Number(o.best) || 1))) - 1] || list[0] || null;
+  const start = bounds.fromSentences(sents, o.startSentence, o.startSentence);
+  return {
+    tone: TONES[o.tone] ? o.tone : '', engine: r.engine,
+    hook: pick ? { mode: pick.mode, at: Number(pick.at), len: Number(pick.len), text: fx.tidyText(pick.text || '', 60) } : null,
+    hookScore: pick ? Math.max(1, Math.min(10, Math.round(Number(pick.score) || 0))) || null : null,
+    hookWhy: String(o.why || '').slice(0, 300),
+    variants: list.map((h) => ({ mode: h.mode, text: String(h.text || '').slice(0, 60), score: Math.round(Number(h.score) || 0) })),
+    voiceHook: voiceOk ? String(o.voiceHook || '').replace(/[[\]<>{}]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120) : '',
+    endMode: ['pointe', 'frage', 'schleife'].includes(o.endMode) ? o.endMode : 'pointe',
+    endText: o.endMode === 'frage' ? fx.tidyText(o.endText || '', 50) : '',
+    startAt: start && Math.abs(start.start - s.start) <= 8 && start.start < s.end - 10 ? start.start : null,
+  };
+}
+
 export async function chooseHighlights(v, cands, segs, c, profile, wish = '', opts = {}) {
   fs.mkdirSync(FRAME_DIR, { recursive: true });
   const sents = opts.sents || bounds.numbered(segs);
@@ -622,8 +695,10 @@ export async function chooseHighlights(v, cands, segs, c, profile, wish = '', op
     'Schätze für jeden Clip das Viral-Potenzial ehrlich ein (1 = kaum, 10 = sehr hoch): starker Hook in den ersten 2 Sekunden, Emotion,'
       + ' Überraschung, Wiederschau- und Teilwert, Verständlichkeit ohne Kontext. Keine Gefälligkeitswerte.',
     wish ? `WICHTIG – Wunsch des Creators für diesen Schnitt: „${wish}“. Richte die Auswahl danach aus (auch wenn dadurch weniger Shorts entstehen).` : '',
+    pro ? '' : TONE_RULES,
+    pro ? '' : RETENTION_RULES,
     HOOK_RULES(pro, profile),
-    FX_RULES(fxLevelOf(profile), fxStickers(profile)),
+    FX_RULES(profile?.fxLevel === 'auto' && !pro ? 'auto' : fxLevelOf(profile), fxStickers(profile)),
     pro ? '' : TEXT_RULES(profile),
     !pro && !vertical ? LAYOUT_RULES + '\nEffekt "cam" = Facecam 1,6 s groß bei der stärksten Gesichts-Reaktion (nur mit mode "cam", höchstens 2 je Clip).' : '',
     `Video: „${v.file}“, Länge ${whisper.fmtTime(v.duration)}. ${v.note ? 'Notiz: ' + v.note : ''}`,
@@ -643,7 +718,7 @@ export async function chooseHighlights(v, cands, segs, c, profile, wish = '', op
   }
   const schemaH = {
     type: 'object', additionalProperties: false, required: ['shorts'],
-    properties: { shorts: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['candidate', 'fromSentence', 'toSentence', 'start', 'end', 'title', 'reason', 'mood', 'music', 'viral', 'viralWhy', 'viralTip', 'hook', 'fx', 'layout', 'text'],
+    properties: { shorts: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['candidate', 'fromSentence', 'toSentence', 'start', 'end', 'title', 'reason', 'tone', 'mood', 'music', 'viral', 'viralWhy', 'viralTip', 'hook', 'fx', 'layout', 'text'],
       properties: {
         candidate: { type: 'integer', description: 'Nummer des Kandidaten' },
         fromSentence: { type: 'integer', description: 'Nummer des ersten Satzes (S…), 0 wenn an der Stelle nicht gesprochen wird' },
@@ -652,6 +727,7 @@ export async function chooseHighlights(v, cands, segs, c, profile, wish = '', op
         end: { type: 'number', description: 'Ende in Sekunden ab Videoanfang' },
         title: { type: 'string', description: 'Kurzer, packender Titel für den Short (höchstens 70 Zeichen)' },
         reason: { type: 'string', description: 'Ein Satz: warum diese Stelle' },
+        tone: { type: 'string', enum: TONE_IDS, description: 'Ton des Clips (Regie)' },
         mood: { type: 'string', enum: ['episch', 'lustig', 'spannend', 'chillig', 'energisch', 'fröhlich', 'traurig'], description: 'Stimmung der Stelle (für Hintergrundmusik)' },
         music: { type: 'string', description: 'English, one short phrase: fitting instrumental background music (genre, tempo, instruments), e.g. "fast hype trap beat with heavy 808s"' },
         viral: { type: 'integer', description: 'Viral-Potenzial 1–10 (ehrlich)' },
@@ -678,7 +754,7 @@ export async function chooseHighlights(v, cands, segs, c, profile, wish = '', op
     if (end - start < Math.min(c.shortMin, 10)) end = Math.min(dur, start + c.shortMin);
     if (picked.some((p) => start < p.end && end > p.start)) continue;
     picked.push({ bySentence: !!okSent, start: Math.round(start * 100) / 100, end: Math.round(end * 100) / 100, title: String(s.title || '').slice(0, 100), reason: String(s.reason || '').slice(0, 300),
-      mood: String(s.mood || ''), music: String(s.music || '').slice(0, 200),
+      mood: String(s.mood || ''), music: String(s.music || '').slice(0, 200), tone: TONES[s.tone] ? s.tone : '',
       viral: Math.max(1, Math.min(10, Math.round(Number(s.viral) || 0))) || undefined, viralWhy: String(s.viralWhy || '').slice(0, 300), viralTip: String(s.viralTip || '').slice(0, 300),
       hook: s.hook && typeof s.hook === 'object' ? { mode: s.hook.mode, at: Number(s.hook.at), len: Number(s.hook.len), text: String(s.hook.text || '').slice(0, 60) } : null,
       fx: Array.isArray(s.fx) ? s.fx.slice(0, 15) : [], layoutRaw: sawImages && s.layout && typeof s.layout === 'object' ? s.layout : null, signals: k.why || [], text: parseText(s.text) });

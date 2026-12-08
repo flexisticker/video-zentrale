@@ -79,8 +79,8 @@ export function update(id, b) {
   if ('color' in b && /^#[0-9a-f]{6}$/i.test(b.color)) p.color = b.color;
   for (const [k, max] of [['aiStyle', 1000], ['keywords', 3000], ['category', 4], ['tags', 500], ['footer', 2000], ['musicStyle', 500], ['clipHints', 1000], ['hookHint', 500]]) if (k in b) p[k] = str(b[k], max);
   if (['auto', 'preview', 'cold', 'off'].includes(b.hookStyle)) p.hookStyle = b.hookStyle;
-  if (['aus', 'ruhig', 'normal', 'schnell'].includes(b.tempo)) p.tempo = b.tempo;
-  if (['aus', 'dezent', 'normal', 'viel'].includes(b.fxLevel)) p.fxLevel = b.fxLevel;
+  if (['auto', 'aus', 'ruhig', 'normal', 'schnell'].includes(b.tempo)) p.tempo = b.tempo;
+  if (['auto', 'aus', 'dezent', 'normal', 'viel'].includes(b.fxLevel)) p.fxLevel = b.fxLevel;
   if (typeof b.fxImages === 'boolean') p.fxImages = b.fxImages;
   if (['aus', 'bild', 'kurz'].includes(b.coverFrame)) p.coverFrame = b.coverFrame;
   if (b.captionStyle === 'auto' || STYLES[b.captionStyle]) p.captionStyle = b.captionStyle;

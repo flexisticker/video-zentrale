@@ -521,6 +521,17 @@ selbst in YouTube Studio), TikTok = **Entwurf** im Posteingang (Kunde postet in 
   Audio-Download, die nicht im try lagen). narrate.js: `NARR_TIMEOUT_S` (Standard 300 s) für fal.run, Download 180 s, 5xx/429/Zeitüberschreitung = `retry` → bis 3 Versuche
   (5/10 s Pause), Zwischenspeicher `/data/stimme/cache/<sha1(stimme|stimmung|text)>.mp3` (+ .txt). runNarration-Fehler mit Schritt („Stimme 2/7: …“). cloud.js/llm.js: `r.text()`
   ebenfalls abgefangen. Mock: `MOCK_TTS_SLOW=n` (erste n TTS-Aufrufe hängen 5 s). Getestet: 1 hängender Aufruf → 2. Versuch ok; dauerhaft hängend → klare Meldung, Satz 1 aus Cache.
+- 1.39.0 (08.12.2026): **Paket 1 von 3 „Videos richtig spitze“** (Kunde: „KI muss selbständig entscheiden ob lustig oder sachlich“, erste Sekunden, fal-Elemente).
+  **KI-Regie**: `ai.TONES` (lustig, rage, episch, spannend, sachlich, entspannt, satisfying → fx-Stufe, Tempo, hookLook, narr), `tone` im chooseHighlights-Schema, `TONE_RULES`/`RETENTION_RULES`;
+  Profil `tempo`/`fxLevel` = `'auto'` (Migration `migRegie` setzt alle Nicht-LinkedIn-Kanäle darauf; `fxLevelOf('auto')` = normal als Rückfall). `ai.directShort()` (Aufgabe schnitt, effort medium)
+  vor dem Rechnen: Kontaktbögen erste 3 s (4×3), Höhepunkt ±1,5 s, ganzer Clip → 3 Einstiege mit Score, `best`, `startSentence` (±8 s), `voiceHook`, `endMode/endText`; Score < 7 → ein zweiter
+  Aufruf (`retry`). autocut `regie()`, `toneFx()` (als normale fx in `source.fx`, Kennzeichen `auto`: whoosh am Start, bis 3 Zoom-Punches bei > 9 s ohne Ereignis – nicht im cam-Aufbau –, Frage-Text
+  2,2 s vor Ende), `applyVoiceHook()` (narrate.speak → `/data/stimme/hook/`, Mischen mit sidechaincompress, `-c:v copy`; auch in runRerender über `source.voiceHook`), `edit.tone/regie/voiceHook`.
+  Schalter `ai.regie`, `ai.voiceHook`, `fal.perShort` (Standard 0,10 $; gilt für gesprochenen Einstieg + Sticker, **nicht** für Musik/Titelbild). `autoApplyTips`: bei Shorts mit Regie nur noch bei
+  QC-Mängeln, `enqueueRevision(…, {auto})` → `keepBetter()` (QC ok/Score; schlechtere in den Papierkorb). Getestet (Mock-Ollama ohne Bilder, Mock-fal): 2 Shorts mit Ton → Tempo/Effekte,
+  gesprochener Einstieg, Auto-Punch, je eine Fassung. **Nicht getestet:** echte KI (Ton-Wahl, 3 Einstiege, Score-Ehrlichkeit), zweiter Anlauf, Frage am Ende, keepBetter, Überarbeiten/Kdenlive
+  mit gesprochenem Einstieg (Überarbeitung verliert ihn, Kdenlive-Projekt enthält ihn nicht). **Offen (zugesagt):** Paket 2 Oberfläche (Reiter nach Arbeitsweg + „Archiv“, Video-Ansicht in 3 Bereichen
+  mit fester Freigabe-Leiste, Durchwischen am Handy, Einstellungen zugeklappt + Suche, Karten-Status), Paket 3 Ablauf (zwei Spuren in der Warteschlange, Sammel-Freigabe). KI-Zwischenbilder (fal-Video) nur angeboten.
 - **Regel (Kundenvorgabe 28.11.2026):** Alles in den Videos muss **gewerblich nutzbar** sein (Twitch-Bits = gewerblich). Schriften (OFL/Apache), Noto-Emoji (Apache 2.0) ok;
   KI-Musik/Sounds über fal (Sonilo): Recht hängt laut Sonilo vom Konto-Tarif ab – im Zweifel Herkunft/Lizenz festhalten. Eigene Musik (Epidemic) = Tarif des Kunden.
   Neue Effekte/Sounds/Musik nur aus gewerblich nutzbaren Quellen oder per fal erzeugen.

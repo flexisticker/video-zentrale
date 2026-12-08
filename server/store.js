@@ -128,6 +128,9 @@ function normalize(raw) {
   // 1.27: Länge folgt dem Moment (vorher feste 30–45 s) – nur wenn der Kunde die alten Startwerte nie geändert hat
   if (!raw.migVarLen && state.cut.shortMin === 30 && state.cut.shortMax === 45) { state.cut.shortMin = 15; state.cut.shortMax = 60; }
   state.migVarLen = true;
+  // 1.39: KI-Regie – Tempo und Effekt-Menge entscheidet die KI je Clip nach dem Ton (am Kanal weiter fest einstellbar)
+  if (!raw.migRegie) for (const p of state.profiles || []) if (p.type !== 'linkedin') { p.tempo = 'auto'; p.fxLevel = 'auto'; }
+  state.migRegie = true;
   // 1.28: Rechenhelfer rechnet nur nach Freigabe (Wunsch Kunde) – vorher automatisch, sobald frei
   if (!raw.migRelease && raw.helper && !raw.helper.mode) state.helper.mode = 'manual';
   state.migRelease = true;

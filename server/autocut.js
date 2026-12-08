@@ -3,6 +3,7 @@
 // → schneiden (ffmpeg, niedrige Priorität). Alles läuft nacheinander, damit der Server nicht ausgelastet wird.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { db, save, saveNow, DATA_DIR } from './store.js';
 import * as lib from './library.js';
@@ -388,9 +389,9 @@ function emphFx(s, words) {
 }
 
 // Effekte eines Shorts vorbereiten: Freeze/Zeitlupe/Zoom in die Abschnitte, Sounds und Sticker besorgen
-async function prepareFx(s, profile, warn) {
+async function prepareFx(s, profile, warn, { stickers = true } = {}) {
   const level = s.fxLevel || ai.fxLevelOf(profile);
-  const r = fx.applyFx(s.parts, s.fx, { level, start: s.start, end: s.end, stickers: ai.fxStickers(profile) });
+  const r = fx.applyFx(s.parts, s.fx, { level, start: s.start, end: s.end, stickers: stickers && ai.fxStickers(profile) });
   s.parts = r.parts; s.events = r.events; s.fxLevel = level;
   for (const e of s.events) {
     if (e.sound || e.soundIdea) {
@@ -651,6 +652,86 @@ async function renderSummaryRaw(v, file, reel, hasAudio, out, onP, track, teaser
 }
 
 // Render-Prüfung (qc.js) – Ergebnis am Video (v.qc), fließt in die automatische Überarbeitung
+// ---------- KI-Regie (vor dem Rechnen): Ton, bester Einstieg, gesprochener Hook, Schluss ----------
+const regieOn = (pro) => !pro && db().ai.regie !== false && ai.canAsk('schnitt');
+const voiceHookOn = (profile) => db().ai.voiceHook !== false && !!db().fal?.key && profile?.voiceHook !== 'aus';
+const perShort = () => { const n = Number(db().fal?.perShort); return Number.isFinite(n) && n >= 0 ? n : 0.10; };
+
+async function regie(v, file, s, sents, profile, onStep) {
+  const sheets = [];
+  const mk = async (a, b, tag, o) => {
+    const f = path.join(TMP, `${v.id}-regie-${tag}.jpg`);
+    try { if (await vision.contactSheet(file, Math.max(0, a), Math.min(v.duration || b, b), f, { vertical: v.height > v.width, ...o })) sheets.push(f); } catch { /* ohne Bild */ }
+  };
+  fs.mkdirSync(TMP, { recursive: true });
+  try {
+    await mk(s.start, s.start + 3, 'a', { cols: 4, rows: 3 });
+    if (s.hook && Number.isFinite(Number(s.hook.at)) && Number(s.hook.at) - s.start > 3) await mk(Number(s.hook.at) - 1.5, Number(s.hook.at) + 1.5, 'b', { cols: 4, rows: 3 });
+    await mk(s.start, s.end, 'c', { cols: 3, rows: 3 });
+    const said = sents?.length ? bounds.sentenceLines(sents, s.start - 10, s.end + 3, 5000) : '';
+    const args = { v, s, sents, profile, sheets, said, voiceOk: voiceHookOn(profile) };
+    let r = await ai.directShort(args);
+    // schwacher Einstieg → ein zweiter Anlauf mit der Ansage, etwas grundlegend anderes zu finden
+    if (r.hookScore && r.hookScore < 7) {
+      onStep?.('Einstieg neu bauen');
+      try { const r2 = await ai.directShort({ ...args, retry: { score: r.hookScore, why: r.hookWhy } }); if ((r2.hookScore || 0) > r.hookScore) r = { ...r2, retried: true }; } catch { /* erster Vorschlag bleibt */ }
+    }
+    return r;
+  } finally { for (const f of sheets) fs.rmSync(f, { force: true }); }
+}
+
+// Automatische Ereignisse nach dem Ton (als normale Effekte in s.fx → bleiben beim Neu-Rechnen erhalten):
+// Einstiegs-Sound, Zoom-Punch gegen lange Strecken ohne Ereignis (nicht im Facecam-Aufbau), Frage am Ende
+const ai_hookLookFixed = (profile) => !!HOOK_LOOKS[profile?.hookLook];
+function toneFx(s, words, { cam = false } = {}) {
+  const L = fx.FX_LEVELS[s.fxLevel] || fx.FX_LEVELS.normal;
+  if (!L.max) return;
+  const list = (s.fx || []).filter((x) => x && Number.isFinite(Number(x.at))).map((x) => ({ ...x, at: Number(x.at) })).filter((x) => x.at >= s.start && x.at <= s.end);
+  const lively = !['sachlich', 'entspannt', 'satisfying'].includes(s.tone);
+  const from = s.hook?.mode === 'cold' ? Math.max(s.start, s.hook.at - 0.4) : s.start;
+  if (lively && L.auto && s.hook?.mode !== 'preview' && !list.some((x) => x.at < from + 1.5)) list.push({ at: from + 0.05, kind: 'sound', sound: 'whoosh', auto: true });
+  if (lively && L.kinds.includes('punch') && !cam) {
+    const times = [from, ...list.map((x) => x.at), s.end].sort((a, b) => a - b);
+    let n = 0;
+    for (let i = 1; i < times.length && n < 3; i++) {
+      if (times[i] - times[i - 1] <= 9) continue;
+      let t = (times[i] + times[i - 1]) / 2;
+      const w = (words || []).filter((x) => x.s >= t - 2 && x.s <= t + 2).sort((a, b) => Math.abs(a.s - t) - Math.abs(b.s - t))[0];
+      if (w) t = w.s;
+      list.push({ at: t, kind: 'punch', auto: true }); n++;
+    }
+  }
+  if (s.endText && L.kinds.includes('text') && s.end - s.start > 8) {
+    const t = s.end - 2.2;
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].at > t - 1.3 && ['text', 'freeze'].includes(list[i].kind)) list.splice(i, 1);
+    list.push({ at: t, kind: 'text', text: s.endText, pos: 'unten', auto: true });
+  }
+  // die automatischen dürfen die Effekte der KI nicht verdrängen: bei Platzmangel fliegen sie zuerst
+  const own = list.filter((x) => !x.auto), auto = list.filter((x) => x.auto).slice(0, Math.max(0, L.max - Math.min(own.length, L.max - 1)));
+  s.fx = [...own.slice(0, L.max - auto.length), ...auto].sort((a, b) => a.at - b.at);
+}
+
+// Gesprochener Hook (KI-Stimme über fal) in die erste Sekunde mischen; der Originalton wird darunter kurz leiser. Bild bleibt unverändert.
+async function applyVoiceHook(tmp, vh, profile) {
+  if (!vh?.text) return null;
+  const voiceId = narr.voice(vh.voice || profile?.narrVoice).id;
+  const dir = path.join(narr.DIR, 'hook');
+  const f = path.join(dir, crypto.createHash('sha1').update(voiceId + '|' + vh.text).digest('hex').slice(0, 16) + '.mp3');
+  if (!fs.existsSync(f)) await narr.speak({ text: vh.text, voiceId, mood: vh.mood || 'aufgeregt', file: f });
+  const lufs = await integratedLufs(f);
+  const gain = Number.isFinite(lufs) ? Math.max(-12, Math.min(18, -13 - lufs)) : 0;
+  const hasAudio = (await signals.audioTracks(tmp)) > 0;
+  const fmt = 'aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo';
+  const g = hasAudio
+    ? `[1:a]${fmt},volume=${gain.toFixed(1)}dB,adelay=120:all=1,asplit=2[v1][v2];[0:a:0]${fmt}[o];[o][v1]sidechaincompress=threshold=0.012:ratio=10:attack=10:release=300:makeup=1[d];[d][v2]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.95[a]`
+    : `[1:a]${fmt},volume=${gain.toFixed(1)}dB,adelay=120:all=1,apad[a]`;
+  const out = tmp.replace(/\.mp4$/, '-vh.mp4');
+  const r = await ffmpeg(['-i', tmp, '-i', f, '-filter_complex', g, '-map', '0:v:0', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', '-y', out]);
+  if (r.code !== 0 || !fs.existsSync(out) || fs.statSync(out).size < 1000) { fs.rmSync(out, { force: true }); throw new Error(lastError(r) || 'Mischen ging nicht'); }
+  fs.renameSync(out, tmp);
+  return { text: vh.text, voice: voiceId, mood: vh.mood || 'aufgeregt' };
+}
+
 async function checkRender(nv, info) {
   try { nv.qc = await qc.check(nv, lib.fileOf(nv), info); save(); }
   catch (e) { console.error('Prüfung', nv.file, e.message); }
@@ -847,16 +928,39 @@ async function runCut(v) {
     outputs.push(nv.id); done++;
   }
   const hookStyle = profile?.hookStyle || (pro ? 'cold' : 'auto');
-  const tempo = profile?.tempo || (pro ? 'ruhig' : 'normal');
+  const tempoAuto = !pro && (!profile?.tempo || profile.tempo === 'auto');
+  const fxAuto = !pro && profile?.fxLevel === 'auto';
   for (let i = 0; i < shorts.length; i++) {
     const s = shorts[i];
+    // KI-Regie: Ton festlegen, 3 Einstiege bauen und den stärksten nehmen – bevor gerechnet wird (so entsteht nur eine Fassung)
+    if (regieOn(pro) && hookStyle !== 'off') {
+      step(`Short ${i + 1} von ${shorts.length}: Regie (Ton & Einstieg)`);
+      try {
+        const r = await ai.forVideo(v.id, () => regie(v, file, s, sentsA, profile, (m) => step(`Short ${i + 1} von ${shorts.length}: ${m}`)));
+        if (r.tone) s.tone = r.tone;
+        if (r.startAt != null && s.end - r.startAt >= Math.min(c.shortMin, 10)) s.start = Math.max(0, Math.round((r.startAt - 0.15) * 100) / 100);
+        if (r.hook) s.hook = r.hook;
+        s.regie = { hookScore: r.hookScore, hookWhy: r.hookWhy, variants: r.variants, endMode: r.endMode, retried: !!r.retried, engine: r.engine };
+        s.voiceHook = r.voiceHook || ''; s.endText = r.endText || '';
+      } catch (e) { console.warn('[regie]', e.message); v.cut.warning = 'Regie-Prüfung ging nicht (' + e.message + ') – Einstieg aus dem ersten Vorschlag.'; }
+    }
+    const T = ai.TONES[s.tone] || null;
+    const tempo = tempoAuto ? (T?.tempo || 'normal') : (profile?.tempo || (pro ? 'ruhig' : 'normal'));
+    if (fxAuto) s.fxLevel = T?.fx || 'normal';
     s.hook = bounds.snapHook(fx.cleanHook(s.hook, s.start, s.end, hookStyle, pro), { words, fine: hasAudio ? fine : null });
     s.parts = fx.buildParts({ start: s.start, end: s.end, hook: s.hook, words, fine: hasAudio ? fine : null, tempo });
     Object.assign(s, textLook(profile, s.text, pro));
+    if (T && !ai_hookLookFixed(profile) && !s.text?.hookLook) s.hookLook = T.hookLook;
     emphFx(s, words);
-    const fxHow = await prepareFx(s, profile, (m) => { v.cut.warning = m; });
     step(`Short ${i + 1} von ${shorts.length}: Bildaufbau`);
     s.layout = pro ? null : await resolveLayout(v, file, s);
+    // fal-Budget je Short (neue Elemente: gesprochener Hook, Sticker); Musik läuft wie bisher über die Musik-Einstellungen
+    let budget = perShort();
+    const vhCost = s.voiceHook ? narr.estimateCost(s.voiceHook.length, profile?.narrVoice) : 0;
+    if (s.voiceHook && vhCost > budget) s.voiceHook = '';
+    budget -= s.voiceHook ? vhCost : 0;
+    if (!pro) { s.fxLevel ||= ai.fxLevelOf(profile); toneFx(s, words, { cam: s.layout?.mode === 'cam' }); }
+    const fxHow = await prepareFx(s, profile, (m) => { v.cut.warning = m; }, { stickers: budget >= 0.05 });
     step(`Short ${i + 1} von ${shorts.length} schneiden`);
     const tmp = path.join(TMP, `${v.id}-short${i + 1}.mp4`);
     const label = `Short ${i + 1} von ${shorts.length} schneiden`;
@@ -867,11 +971,20 @@ async function runCut(v) {
       v.cut.warning = 'Mischen mit Musik ging nicht – Short ohne Musik.';
       await renderShort(v, file, s, hasAudio, tmp, (p) => step(label, (done + p / 100) / jobs * 100), words, null, pro);
     }
+    let voiceHook = null;
+    if (s.voiceHook) {
+      step(`Short ${i + 1} von ${shorts.length}: gesprochener Einstieg`);
+      try { voiceHook = await applyVoiceHook(tmp, { text: s.voiceHook, mood: ['sachlich', 'entspannt', 'satisfying'].includes(s.tone) ? 'neugierig' : 'aufgeregt' }, profile); }
+      catch (e) { v.cut.warning = (e.credit ? '💳 ' : '') + 'Gesprochener Einstieg ging nicht: ' + e.message; }
+    }
     const layoutHow = s.layout && v.width > v.height ? layout.describe(s.layout, s.events.filter((e) => e.kind === 'cam').length) + (s.camHow ? ` (Facecam: ${s.camHow})` : '') : '';
-    const how = [fx.describe(s.hook, tempo, s.parts, s.start, s.end), fxHow, layoutHow].filter(Boolean).join(' · ');
+    const toneHow = s.tone ? `Ton: ${ai.TONES[s.tone].name}` + (s.regie?.hookScore ? `, Einstieg ${s.regie.hookScore}/10` : '') + (voiceHook ? ', gesprochener Einstieg' : '') : '';
+    const how = [toneHow, fx.describe(s.hook, tempo, s.parts, s.start, s.end), fxHow, layoutHow].filter(Boolean).join(' · ');
     const nv = publish(tmp, `${base} – ${pro ? 'LinkedIn-Clip' : 'Short'} ${i + 1}.mp4`, {
-      source: { rawId: v.id, rawFile: v.file, kind: 'short', start: s.start, end: s.end, hook: s.hook || null, tempo, fx: s.fx || [], layout: s.layout || null, emph: s.emph || [] },
-      edit: { hook: s.hook || null, tempo, parts: s.parts.length, how, fxHow, fxLevel: s.fxLevel, layout: s.layout || null, signals: s.signals || [], style: s.style, hookLook: s.hookLook },
+      source: { rawId: v.id, rawFile: v.file, kind: 'short', start: s.start, end: s.end, hook: s.hook || null, tempo, fx: s.fx || [], layout: s.layout || null, emph: s.emph || [],
+        tone: s.tone || '', voiceHook },
+      edit: { hook: s.hook || null, tempo, parts: s.parts.length, how, fxHow, fxLevel: s.fxLevel, layout: s.layout || null, signals: s.signals || [], style: s.style, hookLook: s.hookLook,
+        tone: s.tone || '', regie: s.regie || null, voiceHook: voiceHook?.text || '' },
       title: s.title ? s.title.slice(0, 100) : `${base} – Short ${i + 1}`,
       viral: Number.isFinite(s.viral) ? { score: s.viral, why: s.viralWhy || '', tip: s.viralTip || '', by: 'Schnitt' } : undefined,
       note: sourceNote(s.start, s.end) + (s.reason ? ' Warum: ' + s.reason : '') + (how ? ' ' + how + '.' : '')
@@ -1074,6 +1187,7 @@ async function runRerender(id) {
       step('Neu rechnen');
       try { await renderShort(raw, file, s, hasAudio, tmp, onP, words, track, pro); }
       catch (e) { if (!track) throw e; await renderShort(raw, file, s, hasAudio, tmp, onP, words, null, pro); }
+      if (src.voiceHook?.text) { try { await applyVoiceHook(tmp, src.voiceHook, profile); } catch (e) { out.rerender.warning = 'Gesprochener Einstieg ging nicht: ' + e.message; } }
     } else {
       const { fine, hasAudio } = await loudness(file, raw.duration);
       void fine;
@@ -1877,12 +1991,14 @@ export function tipsWish(v) {
 export function autoApplyTips(v) {
   if (db().ai.autoTips === false || v.tipsApplied || v.revisionOf || v.folder !== 'geschnitten') return;
   const qcBad = v.qc && v.qc.ok === false && v.qc.fixWish;
-  if (!qcBad && (!v.viral?.score || v.viral.score >= 9)) return;
-  const wish = tipsWish(v);
+  // Shorts mit KI-Regie sind vor dem Rechnen geprüft → automatisch nur noch bei echten Mängeln aus der Prüfung (sonst entstünde jede Fassung doppelt)
+  const directed = !!v.edit?.regie;
+  if (!qcBad && (directed || !v.viral?.score || v.viral.score >= 9)) return;
+  const wish = directed ? 'Mängel aus der Prüfung beheben – ' + v.qc.fixWish : tipsWish(v);
   if (!wish || revisable(v)) return;
   if (['queued', 'running'].includes(v.revise?.state)) return;
   v.tipsApplied = new Date().toISOString();
-  enqueueRevision(v, wish);
+  enqueueRevision(v, wish, { auto: true });
 }
 // Doppelte in der Freigabe: je Fassungskette (revisionRoot) bleibt die neueste; ältere, die noch in „geschnitten“ liegen → Liste
 export function duplicates() {
@@ -1904,16 +2020,26 @@ export function duplicates() {
   }
   return out;
 }
-export function enqueueRevision(out, wish) {
+export function enqueueRevision(out, wish, { auto = false } = {}) {
   const why = revisable(out);
   if (why) throw new Error(why);
   if (['queued', 'running'].includes(out.revise?.state)) throw new Error('Wird schon überarbeitet.');
   out.revise = { state: 'queued', wish: String(wish).slice(0, 500), at: new Date().toISOString(), step: '', progress: 0 };
-  queue.push({ revise: out.id, wish: out.revise.wish });
+  queue.push({ revise: out.id, wish: out.revise.wish, auto });
   save();
   next();
 }
-async function runRevision({ revise: outId, wish }) {
+// Automatische Überarbeitung: nur die bessere Fassung bleibt in der Freigabe, die andere geht in den Papierkorb (wiederherstellbar)
+function keepBetter(out, nv) {
+  const rank = (x) => (x.qc?.ok === false ? 0 : 100) + (x.qc?.score || 5);
+  const [keep, drop] = rank(nv) >= rank(out) ? [nv, out] : [out, nv];
+  if (drop.folder !== 'geschnitten' || drop.yt?.state || drop.tt?.state) return null;
+  const from = drop.folder;
+  lib.moveVideo(drop, 'papierkorb');
+  drop.trash = { from, at: new Date().toISOString(), reason: `automatisch: „${keep.file}“ ist die bessere Fassung` };
+  return keep;
+}
+async function runRevision({ revise: outId, wish, auto }) {
   const out = db().videos[outId];
   const raw = out && db().videos[out.source?.rawId];
   running = 'rev-' + outId;
@@ -1990,6 +2116,7 @@ async function runRevision({ revise: outId, wish }) {
     step('Prüfen');
     await checkRender(nv, { duration: seconds, hook: s.hook, layoutHow, fxHow, title: nv.title, freezes: s.events.filter((e) => e.kind === 'freeze').length });
     out.revise = { ...out.revise, state: 'done', step: '', progress: 100, doneAt: new Date().toISOString(), newId: nv.id, newFile: nv.file };
+    if (auto) { try { const k = keepBetter(out, nv); if (k) out.revise.kept = k.id; } catch (e) { console.warn('[fassung]', e.message); } }
     saveNow();
   } catch (e) {
     console.error('Überarbeitung', out?.file, e);

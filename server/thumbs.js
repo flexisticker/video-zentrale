@@ -24,13 +24,14 @@ export const variantPath = (v, k) => path.join(VAR_DIR, `${v.id}-${k}.jpg`);
 export function falStatus() {
   return { configured: !!fal().key, keyHint: fal().key ? '…' + fal().key.slice(-4) : '', count: fal().count || 0,
     boosts: fal().boosts || 0, model: fal().model, labels: LABELS,
-    genModel: fal().genModel, autoThumb: fal().autoThumb !== false, generated: fal().generated || 0 };
+    genModel: fal().genModel, autoThumb: fal().autoThumb !== false, perShort: Number.isFinite(Number(fal().perShort)) ? Number(fal().perShort) : 0.10, generated: fal().generated || 0 };
 }
 export function falConfigure(b) {
   if (typeof b.key === 'string' && b.key.trim()) fal().key = b.key.trim();
   if (typeof b.model === 'string' && /^[a-z0-9][a-z0-9\-/.]{2,80}$/i.test(b.model.trim())) fal().model = b.model.trim();
   if (typeof b.genModel === 'string' && /^[a-z0-9][a-z0-9\-/.]{2,80}$/i.test(b.genModel.trim())) fal().genModel = b.genModel.trim();
   if (typeof b.autoThumb === 'boolean') fal().autoThumb = b.autoThumb;
+  if (b.perShort !== undefined && Number.isFinite(Number(b.perShort))) fal().perShort = Math.max(0, Math.min(2, Number(b.perShort)));
   if (b.removeKey === true) fal().key = '';
   saveNow();
 }
