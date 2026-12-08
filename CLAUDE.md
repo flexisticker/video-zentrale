@@ -588,6 +588,13 @@ selbst in YouTube Studio), TikTok = **Entwurf** im Posteingang (Kunde postet in 
   `details.advanced` (Kdenlive, Rechenhelfer, Lokale KI, YouTube-/TikTok-App, Info-Seite; `vz-setadv`), Sprungleiste klappt auf. Getestet (Playwright 1400/390 px, Testdaten): alle Reiter ohne
   Überlauf, Einstellungen 9661 → 1009 px (PC) bzw. 23664 → 1906 px (Handy), Suche, 3 Bereiche, Leiste mit Speichern, Durchwischen (Später, Verwerfen, Freigeben-Fehlermeldung ohne Verbindung).
   **Nicht getestet:** Freigeben im Durchwischen mit verbundenem Kanal, echte Handys (Autoplay mit Ton, iOS-Vollbild), `test/ui.cjs` weiter veraltet. **Offen:** Paket 3 (zwei Spuren, Sammel-Freigabe).
+- 1.42.0 (08.12.2026): **Paket 3 von 3 – Ablauf.** Zweite Spur in autocut: `runningLight` für `{narr}` und `{rerender}` (`isLight`, `startLight()` am Anfang von `next()`),
+  große Spur wie bisher (`running`: Schnitt, Überarbeiten, Trailer, Kdenlive, Flip). Nie zwei Aufträge auf derselben Aufnahme: `heavyRaw()`/`lightRaw()` über `rawOf(id)`
+  (Neu-Rechnen wartet, solange die große Spur dieselbe Aufnahme oder einen Trailer bearbeitet – Zwischendateien `<rawId>-…` würden sonst vom Aufräumen des Schnitts gelöscht; große Spur
+  überspringt umgekehrt Aufträge der Aufnahme, die gerade neu gerechnet wird). Erzählstimme läuft immer (arbeitet nur auf der fertigen Datei). Whisper bleibt über seine eigene Kette nacheinander.
+  `status().running.light`. UI: Auswahl-Leiste „✓ Freigeben“ (ruft `approveVideo` je Video, eine Rückfrage). Getestet (Mock): Erzählstimme fertig, während Langfassung + 2 Shorts noch
+  schnitten; Schnitt danach normal fertig. **Nicht getestet:** Neu-Rechnen parallel (Sperre gleiche Aufnahme), zwei NVENC-Sitzungen gleichzeitig auf der 1050 Ti, Sammel-Freigabe mit verbundenem Kanal.
+  Damit sind die drei zugesagten Pakete (1.40–1.42) ausgeliefert; **wartet auf Rückmeldung des Kunden mit echten Videos** (Ton-Wahl, Einstiege, Durchwischen am Handy).
 - **Regel (Kundenvorgabe 28.11.2026):** Alles in den Videos muss **gewerblich nutzbar** sein (Twitch-Bits = gewerblich). Schriften (OFL/Apache), Noto-Emoji (Apache 2.0) ok;
   KI-Musik/Sounds über fal (Sonilo): Recht hängt laut Sonilo vom Konto-Tarif ab – im Zweifel Herkunft/Lizenz festhalten. Eigene Musik (Epidemic) = Tarif des Kunden.
   Neue Effekte/Sounds/Musik nur aus gewerblich nutzbaren Quellen oder per fal erzeugen.

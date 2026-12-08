@@ -45,7 +45,7 @@ const TMP = path.join(DATA_DIR, 'tmp');
 const cfg = () => db().cut;
 
 export function status() {
-  return { ...cfg(), whisper: whisper.status(), gpu: gpu.status(), running: running ? { id: running } : null, queued: queue.length,
+  return { ...cfg(), whisper: whisper.status(), gpu: gpu.status(), running: running || runningLight ? { id: running || runningLight, light: runningLight || '' } : null, queued: queue.length,
     windowOpen: inWindow() };
 }
 
@@ -1013,6 +1013,27 @@ async function runCut(v) {
 // ---------- Warteschlange ----------
 const queue = [];
 let running = null;
+// Zweite Spur: kurze Aufträge (Erzählstimme, Neu rechnen) laufen neben einem langen Schnitt her – aber nie zwei auf derselben Aufnahme
+let runningLight = null;
+const isLight = (x) => typeof x === 'object' && !!x && !!(x.narr || x.rerender);
+const rawOf = (id) => { const v = db().videos[id]; return v?.source?.rawId || (v && !v.source ? v.id : ''); };
+// Aufnahme, an der die große Spur gerade arbeitet ('*' = unbekannt/mehrere, z. B. Trailer)
+function heavyRaw() {
+  if (!running) return '';
+  const r = String(running);
+  if (r.startsWith('trailer-')) return '*';
+  const m = /^(rev|kd|flip)-(.+)$/.exec(r);
+  return m ? rawOf(m[2]) || '*' : r;
+}
+const lightRaw = () => (runningLight && String(runningLight).startsWith('rr-') ? rawOf(String(runningLight).slice(3)) : '');
+function startLight() {
+  if (runningLight) return;
+  const hr = heavyRaw();
+  const j = queue.findIndex((x) => isLight(x) && (x.narr || !hr || (hr !== '*' && rawOf(x.rerender) !== hr)));
+  if (j < 0) return;
+  const [item] = queue.splice(j, 1);
+  if (item.narr) runNarration(item.narr); else runRerender(item.rerender);
+}
 
 // Zeitfenster (Nachtbetrieb): „01:00“–„07:00“, auch über Mitternacht („22:00“–„06:00“)
 const minutes = (t) => { const [h, m] = String(t || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
@@ -1040,9 +1061,12 @@ const priority = new Set(); // „Jetzt schneiden“ von Hand: ignoriert das Zei
 
 let windowTimer = null;
 async function next() {
+  startLight();
   if (running) return;
   // Wartet ein Video auf die PC-Analyse, kommt es erst wieder dran, wenn der PC frei ist oder die nächste Prüfung fällig ist
-  const ready = (x) => { if (typeof x === 'object') return true; const v = db().videos[x]; return !(v?.cut?.waitPc && !v.cut.now && Date.parse(v.cut.retryAt || '') > Date.now() && !analyse.available()); };
+  const lr = lightRaw();
+  const itemRaw = (x) => (typeof x !== 'object' ? x : x.revise ? rawOf(x.revise) : x.kdenlive ? rawOf(x.kdenlive) : x.flip ? rawOf(x.flip) : '');
+  const ready = (x) => { if (isLight(x)) return false; if (lr && (x?.trailer || itemRaw(x) === lr)) return false; if (typeof x === 'object') return true; const v = db().videos[x]; return !(v?.cut?.waitPc && !v.cut.now && Date.parse(v.cut.retryAt || '') > Date.now() && !analyse.available()); };
   // Von Hand angestoßene zuerst; sonst nur im Zeitfenster
   let i = queue.findIndex((x) => (typeof x === 'object' || priority.has(x)) && ready(x));   // Überarbeitungen sind immer von Hand angestoßen
   if (i < 0 && !inWindow()) {
@@ -1160,7 +1184,7 @@ function replaceFile(v, tmp) {
 
 async function runRerender(id) {
   const out = db().videos[id];
-  running = 'rr-' + id;
+  runningLight = 'rr-' + id;
   const step = (s, progress = 0) => { out.rerender = { ...out.rerender, state: 'running', step: s, progress: Math.round(progress) }; save(); };
   try {
     if (!out) return;
@@ -1217,7 +1241,7 @@ async function runRerender(id) {
     if (out) { out.rerender = { ...out.rerender, state: 'error', error: e.message, step: '' }; saveNow(); }
   } finally {
     for (const f of fs.existsSync(TMP) ? fs.readdirSync(TMP) : []) if (f.includes(`-rr-${id}`)) fs.rmSync(path.join(TMP, f), { force: true });
-    running = null;
+    runningLight = null;
     afterRun?.();
     next();
   }
@@ -1702,7 +1726,7 @@ export function enqueueNarration(v, body = {}) {
 
 async function runNarration(id) {
   const out = db().videos[id];
-  running = 'narr-' + id;
+  runningLight = 'narr-' + id;
   let lastStep = '';
   const step = (st, progress = 0) => { lastStep = st; out.narr = { ...out.narr, state: 'running', step: st, progress: Math.round(progress) }; save(); };
   const workDir = path.join(narr.DIR, `${id}-${Date.now()}`);
@@ -1831,7 +1855,7 @@ async function runNarration(id) {
     if (out) { out.narr = { ...out.narr, state: 'error', error: msg, credit: !!e.credit, step: '' }; saveNow(); }
   } finally {
     for (const f of fs.existsSync(TMP) ? fs.readdirSync(TMP) : []) if (f.startsWith(`${id}-stimme`)) fs.rmSync(path.join(TMP, f), { force: true });
-    running = null;
+    runningLight = null;
     afterRun?.();
     next();
   }

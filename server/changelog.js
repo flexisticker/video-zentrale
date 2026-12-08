@@ -1,5 +1,9 @@
 // Was ist neu – neueste Version oben. Bei jeder Auslieferung ergänzen (und package.json-Version erhöhen).
 export const CHANGELOG = [
+  { version: '1.42.0', date: '08.12.2026', items: [
+    '🛤 Zwei Spuren: Erzählstimme und „Neu rechnen“ (Spiegeln, Text-Stil, Texte, Facecam) laufen jetzt neben einem langen Schnitt her, statt dahinter zu warten.',
+    '✓ Sammel-Freigabe: Unter „Zur Freigabe“ mehrere Videos auswählen und mit einem Klick freigeben (YouTube privat + TikTok-Entwurf, mit den gespeicherten Texten und Titelbildern).',
+  ] },
   { version: '1.41.0', date: '08.12.2026', items: [
     '🧭 Reiter in der Reihenfolge deines Arbeitswegs: Eingang → Zur Freigabe → Zum Posten → Zahlen → Coach. Hochgeladen, Rohvideos, Bibliothek und Papierkorb liegen jetzt zusammen unter „🗄 Archiv“.',
     '🎬 Video-Ansicht aufgeräumt: drei Bereiche – „Prüfen & Freigeben“ (Titelbild, Texte, Hochladen), „Verbessern“ (KI-Bewertung, Überarbeiten, KI-Titelbilder) und „Werkzeuge“ (Erzählstimme, Kdenlive, Spiegeln, Facecam, Texte). Unten bleibt eine Leiste mit den wichtigsten Knöpfen immer sichtbar.',

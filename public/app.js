@@ -515,8 +515,17 @@ function renderMain() {
       h('button', { class: 'btn small', disabled: !S.sel.size, onclick: () => bulk('restore') }, '↩ Wiederherstellen'),
       h('button', { class: 'btn small danger', disabled: !S.sel.size, onclick: () => bulk('delete') }, '✕ Endgültig löschen'),
     ] : [
-      S.tab === 'geschnitten' ? h('button', { class: 'btn small primary', disabled: !S.sel.size, title: 'Aus dem Rohvideo neu schneiden – mit Tonfall-/Chat-Signalen, Bildaufbau, Prüfung und Viral-Tipps (je Video ein KI-Aufruf)',
-        onclick: () => bulk('revise') }, '🔁 Mit neuen Erkenntnissen überarbeiten') : null,
+      S.tab === 'geschnitten' ? h('button', { class: 'btn small primary', disabled: !S.sel.size, title: 'Alle ausgewählten hochladen: YouTube als privat, TikTok als Entwurf – mit den gespeicherten Texten und Titelbildern',
+        onclick: async () => {
+          const vids = S.videos.filter((v) => S.sel.has(v.id));
+          if (!confirm(`${vids.length} Video(s) freigeben?\n\nJe Video: YouTube als PRIVAT, TikTok als Entwurf (soweit der Kanal verbunden ist) – mit den gespeicherten Texten und Titelbildern.`)) return;
+          let ok = 0; const fails = [];
+          for (const v of vids) { try { await approveVideo(v); ok++; } catch (x) { fails.push(`${v.title || v.file}: ${x.message}`); } }
+          S.sel.clear(); S.selMode = false; await refresh(); renderMain(); updateCounts();
+          toast(`${ok} freigegeben` + (fails.length ? ` · ${fails.length} nicht: ${fails[0]}` : '.'), !!fails.length && !ok);
+        } }, '✓ Freigeben') : null,
+      S.tab === 'geschnitten' ? h('button', { class: 'btn small', disabled: !S.sel.size, title: 'Aus dem Rohvideo neu schneiden – mit Tonfall-/Chat-Signalen, Bildaufbau, Prüfung und Viral-Tipps (je Video ein KI-Aufruf)',
+        onclick: () => bulk('revise') }, '🔁 Überarbeiten') : null,
       h('button', { class: 'btn small danger', disabled: !S.sel.size, onclick: () => bulk('trash') }, '🗑 In den Papierkorb')]) : null;
   mainEl.replaceChildren(...[
     h('div', { class: 'bar' }, search, swipeBtn, filter, topicSel, monthSel, sortSel, groupBtn, selBtn, dupeBtn, trailerBtn, h('span', { class: 'hint' }, hints[S.tab]),
@@ -1265,7 +1274,7 @@ function renderCut(box, v) {
     if (!c) add(sec, h('div', { class: 'status' }, 'Noch nicht geschnitten.'));
     else if (c.state === 'queued' && c.waitPc && !c.now) add(sec, h('div', { class: 'status' }, '🔒 Wartet auf die PC-Analyse – gib die Grafikkarte frei (Einstellungen → Rechenhelfer oder Desktop-Verknüpfung). '
       + `Spätestens ${fmtDate(new Date(Date.parse(c.waitSince) + (S.settings?.helper?.waitHours || 12) * 3600_000))} wird ohne geschnitten; „Jetzt so schneiden“ schneidet sofort ohne.`));
-    else if (c.state === 'queued') add(sec, h('div', { class: 'status' }, 'Wartet – es wird immer nur ein Video gleichzeitig geschnitten.'));
+    else if (c.state === 'queued') add(sec, h('div', { class: 'status' }, 'Wartet – es wird immer nur eine Aufnahme gleichzeitig geschnitten (Erzählstimme und Neu-Rechnen laufen daneben).'));
     else if (c.state === 'running') add(sec, h('div', { class: 'status' }, (c.step || 'Läuft') + ' …' + (c.progress ? ' ' + c.progress + ' %' : '')),
       h('div', { class: 'bar-progress' }, h('i', { style: { width: (c.progress || 0) + '%' } })));
     else if (c.state === 'error') add(sec, h('div', { class: 'status err' }, c.error || 'Fehler'));
