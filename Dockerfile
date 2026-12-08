@@ -23,7 +23,11 @@ RUN git clone --depth 1 --branch v1.9.5 https://github.com/ggml-org/whisper.cpp 
 FROM node:22-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 # yt-dlp (eigenständige Datei, ohne Python): Twitch-VODs nach dem Stream in den Eingang laden (optional, Einstellungen → Twitch)
-ADD --chmod=755 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux /usr/local/bin/yt-dlp
+# Feste Version + Prüfsumme (aus SHA2-256SUMS des Releases). Neue Version: beide Werte zusammen ändern.
+ARG YTDLP_VERSION=2026.11.23
+ARG YTDLP_SHA256=249ddb058234276bc449b9cd9492aad9f133bda5923c61a9e39983ae114ef17d
+ADD --chmod=755 https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_linux /usr/local/bin/yt-dlp
+RUN echo "${YTDLP_SHA256}  /usr/local/bin/yt-dlp" | sha256sum -c -
 COPY --from=whisper /src/build/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=whisper-cuda /src/build/bin/whisper-cli /usr/local/bin/whisper-cli-cuda
 COPY --from=whisper-cuda /cudalibs /usr/local/lib/whisper-cuda

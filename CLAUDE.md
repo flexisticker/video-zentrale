@@ -7,6 +7,20 @@ Repo/Image-Name bleibt `video-zentrale`.
 (Zähler je Konto dauerhaft gespeichert, über alle Code-Prüfungen hinweg). Die Zentrale hat bisher keine 2FA (nur Passwort, 5 Fehlversuche → 15 Min.) –
 wird sie eingebaut, gilt die Regel.
 
+**Regel (Kundenvorgabe 30.11.2026, gilt für alle Projekte): Sicherheits-Checkliste bei jeder Änderung mitdenken** – neue Routen/Funktionen
+vor dem Ausliefern gegen diese 20 Punkte prüfen: Auth nicht nur in Middleware/Frontend (Pfad-Tricks), keine internen Dateien ausliefern
+(.git, .env, data, .map), Datei-/Upload-Ordner nur mit Auth, Preise/Rollen/IDs nie vom Client übernehmen, Login/Codes mit Fehlversuch-Sperre,
+keine offenen DB-/Admin-Ports, Fremdskripte mit fester Version + CSP/kein innerHTML mit Fremddaten, kostenpflichtige Aufrufe (KI, fal, Mail, SMS)
+nur mit Auth + Limit, Fremdtext in KI-Prompts als Daten behandeln (KI-Ausgabe nie ungeprüft in Shell/Pfade/HTML), starke Zufalls-Tokens
+(crypto) + HttpOnly/SameSite-Cookies + zeitkonstanter Vergleich, Race Conditions (gleichzeitige Anfragen), keine unbestätigten E-Mails
+verknüpfen, keine verwaisten DNS-Ziele, SSRF (Nutzer-URLs nicht auf LAN/localhost), Path Traversal/ZIP-Slip, Links nie aus Host-Header,
+keine Stacktraces/Interna an den Client, Clickjacking-Schutz (frame-ancestors), keine offenen Redirects, gleiche Fehlermeldung egal ob
+Benutzer existiert. Dazu: keine Shell mit Nutzertext, CSRF-Schutz, keine Secrets im Repo.
+**Punkt 21 (03.12.2026):** Keine Geheimnisse im Browser-Code oder in API-Antworten – auch nicht über Build-Variablen
+(`NEXT_PUBLIC_*`, `VITE_*`, `REACT_APP_*` werden beim Build fest ins JavaScript geschrieben, egal ob der Wert in Vercel/Unraid/.env steht).
+Schlüssel bleiben auf dem Server; der Browser bekommt höchstens `hasKey`/„…abcd“. Prüfung im fertigen Bundle bzw. in den Antworten
+gehört als fester CI-Schritt dazu (Zentrale: `test/geheim-leck.mjs` + Muster-Suche in `.github/workflows/docker.yml`).
+
 Keine Passwörter, Tokens oder API-Schlüssel hier eintragen. Kommunikation mit dem Kunden auf **Deutsch, Du-Form**
 (gleicher Kunde wie Flex-Studio / `flexisticker/tassenanimierer`, Unraid-Server `PowerServer` 192.168.1.10).
 
@@ -521,7 +535,40 @@ selbst in YouTube Studio), TikTok = **Entwurf** im Posteingang (Kunde postet in 
   Audio-Download, die nicht im try lagen). narrate.js: `NARR_TIMEOUT_S` (Standard 300 s) für fal.run, Download 180 s, 5xx/429/Zeitüberschreitung = `retry` → bis 3 Versuche
   (5/10 s Pause), Zwischenspeicher `/data/stimme/cache/<sha1(stimme|stimmung|text)>.mp3` (+ .txt). runNarration-Fehler mit Schritt („Stimme 2/7: …“). cloud.js/llm.js: `r.text()`
   ebenfalls abgefangen. Mock: `MOCK_TTS_SLOW=n` (erste n TTS-Aufrufe hängen 5 s). Getestet: 1 hängender Aufruf → 2. Versuch ok; dauerhaft hängend → klare Meldung, Satz 1 aus Cache.
-- 1.39.0 (08.12.2026): **Paket 1 von 3 „Videos richtig spitze“** (Kunde: „KI muss selbständig entscheiden ob lustig oder sachlich“, erste Sekunden, fal-Elemente).
+- 1.39.0 (30.11.2026): **Sicherheit** (Prüfbericht 30.11.): `server/guard.js`.
+  - **/info-Pfad-Trick** (`/info\..\api\session`: nginx sieht `^~ /info` = öffentlich, Node-URL macht `\`→`/` und löst `..` auf → ganze API von außen).
+    `createServer`: `guard.badRawPath(req.url)` → 400 bei `\`, Steuerzeichen/Leerzeichen, `%5c/%2e/%2f/%00`, `//`, `/./`, `/../`, nicht mit `/` beginnend;
+    zusätzlich 400, wenn `new URL().pathname` ≠ roher Pfad. Verteilt wird nach dem **rohen** Pfad: alles, was mit `/info` beginnt (auch `/infoX`), endet in
+    `info.handle(req, res, rawPath)` (Seiten nur bei exakt passendem Pfad, sonst 404-Seite), API nur bei `/api/`, `/oauth/`.
+    Nachgestellt mit nginx 1.24 (`^~ /info` öffentlich, Rest deny): vorher 200 mit `/api/session`, jetzt 400. **Regel: neue öffentliche Pfade nie über
+    `new URL()`-Normalisierung entscheiden, immer nach dem rohen Pfad.**
+  - **NPM-Block für den Kunden (sicherer):** statt Custom Location `^~ /info` zwei Locations mit Access List „Öffentlich“: `location = /info` und
+    `location ^~ /info/` (darin `if ($request_uri ~ "\\\\|%5[cC]|%2[eE]") { return 400; }`), beide `proxy_pass http://192.168.1.10:8094;`.
+    In der NPM-Oberfläche: Custom Location `/info` → als Advanced-Block (siehe Antwort 30.11.) bzw. zwei Custom Locations `= /info` und `/info/`.
+  - **Login-Bremse** `guard.locked/fail/success` in `db().authFails {ips{<sha256-Kürzel der IP>: n, rounds, until}, global[], known{}}` (dauerhaft, IPs nur gehasht):
+    je IP 5 Fehlversuche → 15 Min., jede Runde doppelt (max. 24 Std.); global max. `LOGIN_GLOBAL_MAX` (30) Fehlversuche/Std. – danach nur noch Adressen mit früherem
+    Erfolg (`known`, 180 Tage, max. 20). Gilt für `/api/login` und `/api/password` (altes Passwort, `guard.sameHex` = timingSafeEqual). 429 + `Retry-After`.
+    IP: `guard.clientIp()` – X-Forwarded-For/X-Real-IP nur, wenn Socket-IP vertraut (`TRUST_PROXY`: leer = private Adressen, `none`, oder Liste/CIDR,
+    Kunde: `192.168.1.111` = NPM), dann letzte nicht vertraute Adresse der Kette (alle vertraut → die von NPM angehängte rechte).
+  - Cookie `Secure`, wenn `guard.isHttps(req)` (TLS oder `X-Forwarded-Proto: https` vom vertrauten Proxy); http über IP:8094 geht weiter.
+  - 500-Fänger: Fehler-ID (`[fehler <id>]` im Log), Unangemeldete nur „Interner Fehler (Fehler-ID …)“, Angemeldete die Meldung ohne Pfade (nicht bei System-Fehlern mit `code`).
+    Gewollte Meldungen laufen wie bisher über `HttpError` (≠ 500). Kaputte Cookies/`%zz` im Pfad → kein 500 mehr.
+  - Wiederherstellen: `backup.sanitize()` verwirft Videos mit ungültiger ID/`folder`/`file`/`image` (absolut, `..`, Punkt-Segmente, Backslash), Kanäle mit ungültiger ID,
+    Fotos, Kdenlive-Einträge außerhalb `kdenlive/`; `sessions`/`authFails` nie aus der Sicherung. Entpacken max. 512 MB je Datei / 1 GB gesamt (`maxOutputLength`).
+  - Dockerfile: yt-dlp fest `2026.11.23` + SHA-256 (aus `SHA2-256SUMS`, selbst nachgerechnet) per `sha256sum -c`. Neue Version: `YTDLP_VERSION` + `YTDLP_SHA256` zusammen ändern.
+  - **Offen (bewusst nicht geändert):** Rechenhelfer lädt uv, Ollama (`latest`), whisper.cpp-Releases und Modelle ohne Prüfsumme (nur über https von GitHub/huggingface) –
+    feste Versionen + `Get-FileHash` erst mit Test auf echtem Windows/PowerShell 5.1 einbauen.
+  - Getestet: curl direkt + über nginx (alt/neu), Bremse (5 → 429, andere IP frei, Spoof links ignoriert, global 30 → neue IP 429/bekannte 200, Neustart behält Sperre,
+    `TRUST_PROXY=none`), Secure-Cookie, Passwort ändern 5 → 429, Wiederherstellen mit `../../etc/passwd` (verworfen, `/file` 404) und 1,1-GB-Bombe (abgewiesen),
+    OAuth-Rückweg, Helfer-Route, Playwright (Login, falsches Passwort, Karten, Detail, Einstellungen). `test/ui.cjs` ist veraltet (scheitert an `.modal select`).
+- 03.12.2026 (ohne Versionssprung, nur Test/CI): **Checkliste Punkt 21 – Geheimnisse im Browser.** Zentrale hat keinen Build-Schritt
+  (`public/` wird unverändert ausgeliefert), Risiko also nur über API-Antworten/ausgelieferte Dateien. `test/geheim-leck.mjs`: frischer Datenordner,
+  Lockvögel `LECK-…` in alle geheimen Felder (key/secret/token/password…, auch Kanal- und Cloud-Anbieter, 23 Felder), alle GET-Routen aus index.js
+  + alle `public/`-Dateien + `/info` mit und ohne Anmeldung → Treffer = Fehler. Ausnahme bewusst: `helper.token` (Einstellungen/Helfer-ZIP für den Besitzer).
+  Ergebnis: **sauber**. Gegenprobe (absichtliches Leck in `ai.status()`) schlägt an. Läuft in der Action vor dem Docker-Build (auch ohne ffmpeg),
+  dazu `tools/geheim-check.sh` (gleiches Skript in allen Projekten: Schlüssel-Muster im Repo, Umgebungsvariablen im Browser-Code).
+  Neue geheime Felder: Name auf key/secret/token/… enden lassen, sonst findet der Test sie nicht.
+- 1.40.0 (08.12.2026): **Paket 1 von 3 „Videos richtig spitze“** (Kunde: „KI muss selbständig entscheiden ob lustig oder sachlich“, erste Sekunden, fal-Elemente).
   **KI-Regie**: `ai.TONES` (lustig, rage, episch, spannend, sachlich, entspannt, satisfying → fx-Stufe, Tempo, hookLook, narr), `tone` im chooseHighlights-Schema, `TONE_RULES`/`RETENTION_RULES`;
   Profil `tempo`/`fxLevel` = `'auto'` (Migration `migRegie` setzt alle Nicht-LinkedIn-Kanäle darauf; `fxLevelOf('auto')` = normal als Rückfall). `ai.directShort()` (Aufgabe schnitt, effort medium)
   vor dem Rechnen: Kontaktbögen erste 3 s (4×3), Höhepunkt ±1,5 s, ganzer Clip → 3 Einstiege mit Score, `best`, `startSentence` (±8 s), `voiceHook`, `endMode/endText`; Score < 7 → ein zweiter
