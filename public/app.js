@@ -4,18 +4,21 @@
 const CATEGORIES = [['20', 'Gaming'], ['24', 'Unterhaltung'], ['22', 'Menschen & Blogs'], ['23', 'Comedy'],
   ['26', 'Praktische Tipps & Styling'], ['27', 'Bildung'], ['28', 'Wissenschaft & Technik'], ['17', 'Sport'],
   ['10', 'Musik'], ['1', 'Film & Animation'], ['2', 'Autos & Fahrzeuge'], ['19', 'Reisen & Events']];
+// Reihenfolge = Arbeitsweg: Eingang → Freigabe → Posten → auswerten. Alles Abgelegte liegt unter „Archiv“ (Unterreiter).
 const TABS = [
-  ['posten', '📱 Zum Posten'],
-  ['coach', '💡 Coach'],
-  ['zahlen', '📈 Zahlen'],
+  ['eingang', '📥 Eingang'],
   ['geschnitten', '✅ Zur Freigabe'],
-  ['eingang', '📥 Eingang (roh)'],
+  ['posten', '📱 Zum Posten'],
+  ['zahlen', '📈 Zahlen'],
+  ['coach', '💡 Coach'],
   ['hochgeladen', '📦 Hochgeladen'],
   ['rohvideos', '🎞 Rohvideos'],
   ['bibliothek', '📚 Bibliothek'],
   ['papierkorb', '🗑 Papierkorb'],
   ['einstellungen', '⚙ Einstellungen'],
 ];
+const ARCHIVE = ['hochgeladen', 'rohvideos', 'bibliothek', 'papierkorb'];
+const lastArchive = () => { try { const t = localStorage.getItem('vz-archiv'); return ARCHIVE.includes(t) ? t : 'hochgeladen'; } catch { return 'hochgeladen'; } };
 
 const INBOXES = ['eingang', 'eingang-profi'];
 const inTab = (v, tab) => v.folder === tab || (tab === 'eingang' && v.folder === 'eingang-profi');
@@ -127,6 +130,93 @@ function viralChip(v, big) {
   const cls = x.score >= 8 ? 'hot' : x.score >= 5 ? 'warm' : 'cool';
   return h('span', { class: `chip viral ${cls}${big ? ' big' : ''}`, title: `Viral-Potenzial ${x.score}/10 – ${x.why || ''}${x.tip ? '\nTipp: ' + x.tip : ''}` },
     (x.score >= 8 ? '🔥 ' : x.score >= 5 ? '📈 ' : '') + x.score + '/10');
+}
+
+// Ein klarer Status je Karte: was ist als Nächstes zu tun?
+function statusChip(v) {
+  if (v.folder !== 'geschnitten' || v.missing) return null;
+  const up = (x) => ['queued', 'uploading', 'processing'].includes(x?.state);
+  if (['queued', 'running'].includes(v.revise?.state) || ['queued', 'running'].includes(v.rerender?.state) || ['queued', 'running'].includes(v.narr?.state)) return h('span', { class: 'chip run status' }, '⏳ wird bearbeitet');
+  if (up(v.yt) || up(v.tt)) return h('span', { class: 'chip run status' }, '▲ lädt hoch');
+  if (v.yt?.state === 'error' || v.tt?.state === 'error') return h('span', { class: 'chip bad status' }, '⚠ Upload-Fehler');
+  if (v.qc && v.qc.ok === false) return h('span', { class: 'chip bad status', title: (v.qc.issues || []).join('; ') }, '⚠ Mängel – ansehen');
+  const hs = v.edit?.regie?.hookScore;
+  if (hs && hs < 7) return h('span', { class: 'chip warn status', title: v.edit.regie.hookWhy || '' }, `⚡ Einstieg schwach (${hs}/10)`);
+  if (['queued', 'running'].includes(v.ai?.state)) return h('span', { class: 'chip run status' }, '✨ Texte kommen');
+  const done = (x) => ['done', 'unconfirmed'].includes(x?.state);
+  if (done(v.yt) || done(v.tt) || done(v.li)) return h('span', { class: 'chip ok status' }, '✓ teilweise hochgeladen');
+  return h('span', { class: 'chip ok status' }, '✅ bereit zur Freigabe');
+}
+// Plattform-Chips nur zeigen, wenn dort schon etwas passiert ist
+const platformChips = (v) => (isPro(channelOf(v)) ? [['LinkedIn', v.li]] : [['YouTube', v.yt], ['TikTok', v.tt]])
+  .filter(([, st]) => st?.state && st.state !== 'none').map(([l, st]) => stateChip(l, st));
+
+// Freigeben ohne die Video-Ansicht: lädt auf die verbundenen Plattformen des Kanals (YouTube privat, TikTok als Entwurf). → Liste der Ziele
+async function approveVideo(v) {
+  const t = channelOf(v);
+  if (isPro(t)) throw new Error('LinkedIn-Clips postest du selbst – bitte im Video öffnen.');
+  const done = [];
+  const can = (x) => !x?.state || ['none', 'error'].includes(x.state);
+  if (t?.youtube?.connected && can(v.yt)) { Object.assign(v, await api('POST', `/api/videos/${v.id}/upload/youtube`)); done.push('YouTube (privat)'); }
+  if (t?.tiktok?.connected && can(v.tt) && !S.settings?.tiktok?.directPost) { Object.assign(v, await api('POST', `/api/videos/${v.id}/upload/tiktok`)); done.push('TikTok (Entwurf)'); }
+  if (!done.length) throw new Error(t?.youtube?.connected || t?.tiktok?.connected ? 'Schon hochgeladen bzw. TikTok-Direktpost nur im Video.' : `Kanal „${t?.name || '?'}“ ist mit keiner Plattform verbunden.`);
+  S.busy = true; startPolling();
+  return done;
+}
+
+// 📱 Durchwischen: ein Video nach dem anderen im Vollbild – freigeben, überarbeiten, verwerfen oder später
+function swipeMode(list) {
+  let queue = list.filter((v) => !v.missing).map((v) => v.id), i = 0, asked = false;
+  const stats = { ok: 0, rev: 0, trash: 0 };
+  const stage = h('div', { class: 'swipe-stage' });
+  const info = h('div', { class: 'swipe-info' });
+  const close = () => { modal.querySelector('video')?.pause(); modal.remove(); refresh().then(() => { renderMain(); updateCounts(); }).catch(() => {}); };
+  const cur = () => S.videos.find((v) => v.id === queue[i]);
+  const next = () => { i++; show(); };
+  const act = (fn) => async () => { try { if ((await fn()) !== false) next(); } catch (x) { toast(x.message, true); } };
+  const okBtn = h('button', { class: 'btn primary big', onclick: act(async () => {
+    const v = cur(); const t = channelOf(v);
+    if (!asked) {
+      if (!confirm(`Freigeben lädt das Video hoch – Kanal „${t?.name || '?'}“: YouTube als PRIVAT, TikTok als Entwurf.\nTitel, Beschreibung und Titelbild wie gespeichert.\n\nFür diese Runde nicht mehr fragen?`)) return false;
+      asked = true;
+    }
+    const d = await approveVideo(v); stats.ok++; toast('Freigegeben: ' + d.join(' + '));
+  }) }, '✓ Freigeben');
+  const revBtn = h('button', { class: 'btn big', onclick: act(async () => {
+    const v = cur();
+    if (v.canRevise !== true) { toast(typeof v.canRevise === 'string' ? v.canRevise : 'Dieses Video lässt sich nicht überarbeiten.', true); return false; }
+    const wish = prompt('Was soll anders werden? (z. B. „Einstieg stärker“, „kürzer“, „weniger Effekte“)');
+    if (!wish) return false;
+    await api('POST', `/api/videos/${v.id}/revise`, { wish }); stats.rev++; toast('Wird überarbeitet.'); startPolling();
+  }) }, '🔁 Überarbeiten');
+  const trashBtn = h('button', { class: 'btn big danger', onclick: act(async () => { await api('POST', `/api/videos/${cur().id}/trash`); stats.trash++; toast('Im Papierkorb (wiederherstellbar).'); }) }, '🗑 Verwerfen');
+  const laterBtn = h('button', { class: 'btn big ghost', onclick: next }, 'Später ›');
+  const openBtn = h('button', { class: 'btn small ghost', onclick: () => { const id = cur()?.id; close(); if (id) go('video/' + id); } }, 'Ganz öffnen');
+  const bar = h('div', { class: 'swipe-bar' }, trashBtn, revBtn, okBtn);
+  function show() {
+    const v = cur();
+    if (!v) {
+      stage.replaceChildren(h('div', { class: 'swipe-done' }, h('h2', {}, 'Durch! 🎉'),
+        h('p', {}, `${stats.ok} freigegeben · ${stats.rev} in Überarbeitung · ${stats.trash} verworfen`), h('button', { class: 'btn primary big', onclick: close }, 'Fertig')));
+      info.replaceChildren(); bar.hidden = true; laterBtn.hidden = true; openBtn.hidden = true;
+      return;
+    }
+    const video = h('video', { src: `/api/videos/${v.id}/file`, controls: true, autoplay: true, loop: true, playsInline: true, poster: v.hasImage ? imgUrl(v) : '' });
+    video.muted = false;
+    video.play?.().catch(() => { video.muted = true; video.play?.().catch(() => {}); });
+    stage.replaceChildren(video);
+    const hs = v.edit?.regie?.hookScore;
+    info.replaceChildren(h('div', { class: 'swipe-count' }, `${i + 1} von ${queue.length}`), h('b', {}, v.title || v.file),
+      h('div', { class: 'chips' }, channelBadge(v), viralChip(v), hs ? h('span', { class: 'chip ' + (hs < 7 ? 'warn' : 'ok'), title: v.edit.regie.hookWhy || '' }, `⚡ Einstieg ${hs}/10`) : null,
+        v.edit?.tone ? h('span', { class: 'chip' }, '🎬 ' + v.edit.tone) : null,
+        v.qc ? h('span', { class: 'chip ' + (v.qc.ok ? 'ok' : 'bad'), title: (v.qc.issues || []).join('; ') }, v.qc.ok ? '✔ geprüft' : '⚠ ' + ((v.qc.issues || [])[0] || 'Mängel')) : null,
+        v.duration ? h('span', { class: 'chip' }, fmtDur(v.duration)) : null));
+  }
+  const modal = h('div', { class: 'modal swipe' },
+    h('div', { class: 'swipe-top' }, h('button', { class: 'close', onclick: close, title: 'Schließen' }, '×'), openBtn, h('span', { style: { flex: '1' } }), laterBtn),
+    stage, info, bar);
+  document.body.append(modal);
+  show();
 }
 
 function stateChip(label, s) {
@@ -279,21 +369,27 @@ function stopPolling() { clearTimeout(pollTimer); pollTimer = null; }
 let mainEl, countEls = {};
 function render() {
   countEls = {};
-  const tabs = h('nav', { class: 'tabs' }, TABS.map(([id, label]) => {
+  const inArchive = ARCHIVE.includes(S.tab);
+  if (inArchive) { try { localStorage.setItem('vz-archiv', S.tab); } catch { /* egal */ } }
+  const tabBtn = (id, label, cls = 'tab') => {
     const c = ['einstellungen', 'coach', 'bibliothek', 'zahlen'].includes(id) ? null : h('span', { class: 'count' });
     if (c) countEls[id] = c;
-    return h('button', { class: 'tab' + (S.tab === id && !S.openId ? ' on' : ''), onclick: () => go(id) }, label, c);
-  }));
+    return h('button', { class: cls + (S.tab === id && !S.openId ? ' on' : ''), onclick: () => go(id) }, label, c);
+  };
+  const tabs = h('nav', { class: 'tabs' }, TABS.filter(([id]) => !ARCHIVE.includes(id) && id !== 'einstellungen').map(([id, label]) => tabBtn(id, label)),
+    h('button', { class: 'tab' + (inArchive && !S.openId ? ' on' : ''), onclick: () => go(lastArchive()), title: 'Hochgeladen, Rohvideos, Bibliothek, Papierkorb' }, '🗄 Archiv'),
+    tabBtn('einstellungen', '⚙ Einstellungen'));
+  const subTabs = inArchive && !S.openId ? h('nav', { class: 'subtabs' }, TABS.filter(([id]) => ARCHIVE.includes(id)).map(([id, label]) => tabBtn(id, label, 'tab sub'))) : null;
   const fileInput = h('input', { type: 'file', multiple: true, accept: 'video/*,image/*,.json', class: 'hidden',
     onchange: (e) => { uploadFiles([...e.target.files]); e.target.value = ''; } });
   mainEl = h('main');
   // Handy/Tablet hochkant: Leiste unten mit den wichtigsten Bereichen, Rest unter „Mehr“
-  const BOTTOM = [['posten', '📱', 'Posten'], ['geschnitten', '✅', 'Freigabe'], ['eingang', '📥', 'Eingang'], ['coach', '💡', 'Coach']];
+  const BOTTOM = [['eingang', '📥', 'Eingang'], ['geschnitten', '✅', 'Freigabe'], ['posten', '📱', 'Posten'], ['zahlen', '📈', 'Zahlen']];
   const bottom = h('nav', { class: 'bottomnav' }, BOTTOM.map(([id, icon, label]) => {
-    const c = id === 'coach' ? null : h('span', { class: 'bcount' });
+    const c = id === 'zahlen' ? null : h('span', { class: 'bcount' });
     if (c) countEls['b-' + id] = c;
     return h('button', { class: 'bn' + (S.tab === id && !S.openId ? ' on' : ''), onclick: () => go(id) }, h('span', { class: 'bi' }, icon, c), h('span', {}, label));
-  }), h('button', { class: 'bn' + (['bibliothek', 'zahlen', 'hochgeladen', 'rohvideos', 'papierkorb', 'einstellungen'].includes(S.tab) && !S.openId ? ' on' : ''), onclick: () => moreSheet(fileInput) },
+  }), h('button', { class: 'bn' + ([...ARCHIVE, 'coach', 'einstellungen'].includes(S.tab) && !S.openId ? ' on' : ''), onclick: () => moreSheet(fileInput) },
     h('span', { class: 'bi' }, '☰'), h('span', {}, 'Mehr')));
   app.replaceChildren(
     h('header', { class: 'top' },
@@ -301,7 +397,7 @@ function render() {
       tabs, h('div', { class: 'spacer' }),
       versionChip(),
       h('button', { class: 'btn upl-btn', onclick: () => fileInput.click(), title: 'Videos, Titelbilder oder .json hochladen', 'aria-label': 'Hochladen' }, '⤒', h('span', { class: 'lbl' }, ' Hochladen')), fileInput),
-    activityBar(), mainEl, bottom);
+    ...[activityBar(), subTabs, mainEl, bottom].filter(Boolean));
   updateCounts();
   renderMain();
   document.querySelector('.modal')?.remove();
@@ -325,7 +421,8 @@ function moreSheet(fileInput) {
     h('div', { class: 'sheet narrow more' },
       h('button', { class: 'close', onclick: close, title: 'Schließen' }, '×'),
       h('h2', {}, 'Mehr'),
-      item('bibliothek', '📚 Bibliothek'), item('zahlen', '📈 Zahlen'), item('hochgeladen', '📦 Hochgeladen (Archiv)'), item('rohvideos', '🎞 Rohvideos'), item('papierkorb', '🗑 Papierkorb'), item('einstellungen', '⚙ Einstellungen'),
+      item('coach', '💡 Coach'), h('p', { class: 'hint', style: { margin: '6px 0 0' } }, '🗄 Archiv'),
+      item('hochgeladen', '📦 Hochgeladen'), item('rohvideos', '🎞 Rohvideos'), item('bibliothek', '📚 Bibliothek'), item('papierkorb', '🗑 Papierkorb'), item('einstellungen', '⚙ Einstellungen'),
       h('button', { class: 'btn big', onclick: () => { close(); fileInput.click(); } }, '⤒ Video/Bild hochladen'),
       installHint(),
       h('p', { class: 'hint' }, APP_NAME + ' ' + versionText())));
@@ -391,6 +488,8 @@ function renderMain() {
   const dupes = S.tab === 'geschnitten' ? shown.filter((v) => S.videos.some((x) => x.folder === 'geschnitten' && !x.missing && x.id !== v.id
     && (x.revisionRoot || x.id) === (v.revisionRoot || v.id) && String(x.createdAt || '') > String(v.createdAt || ''))
     && !['done', 'uploading', 'queued', 'processing'].includes(v.yt?.state) && !['done', 'uploading', 'queued', 'processing'].includes(v.tt?.state) && v.li?.state !== 'done').length : 0;
+  const swipeBtn = S.tab === 'geschnitten' && shown.length ? h('button', { class: 'btn small primary', title: 'Ein Video nach dem anderen im Vollbild: freigeben, überarbeiten oder verwerfen',
+    onclick: () => swipeMode(shown) }, '📱 Durchwischen') : null;
   const trailerBtn = ['geschnitten', 'hochgeladen'].includes(S.tab) ? h('button', { class: 'btn small', title: 'Highlight-Video / Kanal-Trailer aus den besten Momenten aller Videos', onclick: trailerDialog }, '🎬 Trailer') : null;
   const dupeBtn = dupes ? h('button', { class: 'btn small', title: 'Ältere Fassungen, zu denen es schon eine überarbeitete gibt, in den Papierkorb', onclick: dedupe }, `🧹 Doppelte aufräumen (${dupes})`) : null;
   let grid;
@@ -420,7 +519,7 @@ function renderMain() {
         onclick: () => bulk('revise') }, '🔁 Mit neuen Erkenntnissen überarbeiten') : null,
       h('button', { class: 'btn small danger', disabled: !S.sel.size, onclick: () => bulk('trash') }, '🗑 In den Papierkorb')]) : null;
   mainEl.replaceChildren(...[
-    h('div', { class: 'bar' }, search, filter, topicSel, monthSel, sortSel, groupBtn, selBtn, dupeBtn, trailerBtn, h('span', { class: 'hint' }, hints[S.tab]),
+    h('div', { class: 'bar' }, search, swipeBtn, filter, topicSel, monthSel, sortSel, groupBtn, selBtn, dupeBtn, trailerBtn, h('span', { class: 'hint' }, hints[S.tab]),
       h('div', { style: { flex: '1' } }), emptyTrash,
       h('button', { class: 'btn small ghost', onclick: async () => { await api('POST', '/api/scan'); await refresh(); renderMain(); updateCounts(); toast('Ordner neu eingelesen.'); } }, '↻ Ordner prüfen')),
     selBar,
@@ -500,8 +599,8 @@ function card(v) {
     h('div', { class: 'body' },
       h('div', { class: 'title' }, v.title || v.file),
       h('div', { class: 'meta' }, fmtDate(v.mtime), ' · ', fmtSize(v.size)),
-      h('div', { class: 'chips' }, channelBadge(v),
-        ['queued', 'running'].includes(v.ai?.state) ? h('span', { class: 'chip run' }, '✨ KI schreibt …') : null,
+      h('div', { class: 'chips' }, statusChip(v), channelBadge(v),
+        ['queued', 'running'].includes(v.ai?.state) && v.folder !== 'geschnitten' ? h('span', { class: 'chip run' }, '✨ KI schreibt …') : null,
         v.cut?.state === 'queued' ? h('span', { class: 'chip run', title: v.cut.waitPc ? 'Wartet, bis du die Grafikkarte des PCs freigibst (Einstellungen → Rechenhelfer oder Desktop-Verknüpfung). „Jetzt schneiden“ im Video schneidet sofort ohne PC-Analyse.' : '' },
           v.cut.waitPc && !v.cut.now ? '🔒 wartet auf PC-Freigabe' : S.settings?.cut?.window?.enabled && !S.settings?.cut?.windowOpen && !v.cut.now
           ? `🌙 schneidet ab ${S.settings.cut.window.from} Uhr` : '✂ wartet auf Schnitt') : null,
@@ -517,7 +616,7 @@ function card(v) {
         hasNewer(v) ? h('span', { class: 'chip', title: 'Es gibt eine überarbeitete Fassung' }, '↳ hat ' + hasNewer(v)) : null,
         ['queued', 'running'].includes(v.revise?.state) ? h('span', { class: 'chip run' }, '🔁 wird überarbeitet') : null,
         v.folder === 'papierkorb' ? h('span', { class: 'chip bad' }, '🗑 ' + fmtDate(v.trash?.at)) : null,
-        ...(isPro(channelOf(v)) ? [stateChip('LinkedIn', v.li)] : [stateChip('YouTube', v.yt), stateChip('TikTok', v.tt)])),
+        ...platformChips(v)),
       running ? h('div', { class: 'bar-progress' }, h('i', { style: { width: (running.progress || 0) + '%' } })) : null));
 }
 
@@ -647,7 +746,7 @@ function openDetail(id) {
     return [l, el];
   };
   const saveBtn = h('button', { class: 'btn primary', disabled: true, onclick: () => saveFields() }, 'Speichern');
-  const dirty = () => { saveBtn.disabled = false; };
+  const dirty = () => { saveBtn.disabled = false; if (detail?.id === id) drawActionBar(); };
   const cat = h('select', { onchange: dirty }, h('option', { value: '' }, 'Vorgabe des Kanals'),
     CATEGORIES.map(([id, n]) => h('option', { value: id, selected: String(v.category) === id }, n)));
   f.category = cat;
@@ -673,7 +772,7 @@ function openDetail(id) {
     const nv = await api('PUT', '/api/videos/' + v.id, body);
     Object.assign(v, nv);
     chanInfo(); updateDetail();
-    saveBtn.disabled = true;
+    saveBtn.disabled = true; drawActionBar();
     if (!silent) toast('Gespeichert.');
   }
   const ensureSaved = async () => { if (!saveBtn.disabled) await saveFields(true); };
@@ -709,23 +808,31 @@ function openDetail(id) {
 
   const reviseBox = h('div');
   const mirrorBox = h('div', { class: 'mirrorbox' });
-  const left = h('div', {}, player,
-    h('div', { class: 'coverbox' }, cover, h('div', { class: 'acts' },
+  const coverBox = h('div', { class: 'coverbox' }, cover, h('div', { class: 'acts' },
       h('b', {}, 'Titelbild'),
       h('button', { class: 'btn small', onclick: grabFrame }, '📷 Aktuelles Videobild nehmen'),
       h('button', { class: 'btn small', onclick: () => imgInput.click() }, '⤒ Bild hochladen'),
       v.hasImage ? h('a', { class: 'btn small ghost', href: imgUrl(v) + '&download=1', download: '' }, '⤓ Titelbild herunterladen') : null,
       h('span', { class: 'hint' }, 'YouTube: 1280 × 720, max. 2 MB (wird automatisch angepasst).'), imgInput,
-      coverFrameSel(v))),
+      coverFrameSel(v)));
+  const left = h('div', { class: 'dleft' }, player,
     h('div', { class: 'meta', style: { marginTop: '10px' } },
-      v.file, ' · ', fmtSize(v.size), v.width ? ` · ${v.width} × ${v.height}` : '', v.duration ? ' · ' + fmtDur(v.duration) : ''),
-    mirrorBox,
-    genBox, reviseBox,
-    h('div', { style: { marginTop: '10px' } }, moveBox), cutBox, transcriptBox);
+      v.file, ' · ', fmtSize(v.size), v.width ? ` · ${v.width} × ${v.height}` : '', v.duration ? ' · ' + fmtDur(v.duration) : ''));
 
   const aiBox = h('div', { class: 'section ai' });
-  const right = h('div', {},
-    aiBox,
+  // Drei Bereiche: 1 Prüfen & Freigeben (Texte, Titelbild, Hochladen) · 2 Verbessern (KI-Bewertung, Überarbeiten, KI-Titelbilder) · 3 Werkzeuge
+  const isRawView = !v.source && ['eingang', 'eingang-profi', 'rohvideos'].includes(String(v.folder || '').split('/')[0]);
+  const AREAS = isRawView ? [['pruefen', '✂ Schneiden'], ['verbessern', '✨ KI & Texte'], ['werkzeuge', '🧰 Werkzeuge']]
+    : [['pruefen', '✅ Prüfen & Freigeben'], ['verbessern', '✨ Verbessern'], ['werkzeuge', '🧰 Werkzeuge']];
+  let area = 'pruefen';
+  try { const a = sessionStorage.getItem('vz-area'); if (AREAS.some((x) => x[0] === a)) area = a; } catch { /* egal */ }
+  const panels = {};
+  const areaBtns = AREAS.map(([id, label]) => h('button', { class: 'seg', onclick: () => showArea(id) }, label));
+  const showArea = (id) => {
+    area = id; try { sessionStorage.setItem('vz-area', id); } catch { /* egal */ }
+    AREAS.forEach(([k], i) => { panels[k].hidden = k !== id; areaBtns[i].classList.toggle('on', k === id); });
+  };
+  const fieldsBox = h('div', {},
     h('label', {}, 'Kanal'), chan, chanReason,
     field('title', 'Titel (YouTube)', 100),
     field('description', 'Beschreibung (YouTube)', 5000, { area: true, rows: 6 }),
@@ -737,8 +844,14 @@ function openDetail(id) {
       h('button', { class: 'btn small', onclick: () => { f.tiktok.value = (f.title.value + ' ' + hashtags(f.tags.value)).trim(); f.tiktok.dispatchEvent(new Event('input')); } }, 'Aus Titel + Tags erzeugen'),
       h('button', { class: 'btn small', onclick: () => copy(f.tiktok.value || (f.title.value + ' ' + hashtags(f.tags.value)).trim()) }, '⧉ Kopieren'))),
     field('note', 'Notiz (nur für dich)', 2000, { area: true, rows: 2 }),
-    h('div', { class: 'row', style: { marginTop: '12px' } }, saveBtn),
-    ytBox, ttBox);
+    h('div', { class: 'row', style: { marginTop: '12px' } }, saveBtn));
+  panels.pruefen = h('div', { class: 'panel' }, ...(isRawView ? [cutBox, h('details', { class: 'section' }, h('summary', {}, 'Titel, Texte & Titelbild'), coverBox, fieldsBox)]
+    : [coverBox, fieldsBox]), ytBox, ttBox, h('div', { style: { marginTop: '10px' } }, moveBox));
+  panels.verbessern = h('div', { class: 'panel' }, aiBox, reviseBox, genBox);
+  panels.werkzeuge = h('div', { class: 'panel' }, mirrorBox, ...(isRawView ? [] : [cutBox]), transcriptBox);
+  const actionBar = h('div', { class: 'actionbar' });
+  const right = h('div', { class: 'dright' }, h('div', { class: 'segs' }, areaBtns), panels.pruefen, panels.verbessern, panels.werkzeuge);
+  showArea(area);
 
   const workBox = h('div', { class: 'workbox', hidden: true });
   const modal = h('div', { class: 'modal', onclick: (e) => { if (e.target === modal) close(); } },
@@ -746,7 +859,7 @@ function openDetail(id) {
       h('button', { class: 'close', onclick: close, title: 'Schließen' }, '×'),
       h('h2', {}, v.title || v.file),
       folderEl, workBox,
-      h('div', { class: 'detail' }, left, right)));
+      h('div', { class: 'detail' }, left, right), actionBar));
   document.body.append(modal);
   // Esc schließt die Videoansicht nur, wenn kein anderes Fenster darüber liegt (das schließt der allgemeine Esc-Griff)
   modal.dataset.ownEsc = '1';
@@ -766,7 +879,7 @@ function openDetail(id) {
     right.querySelector('.tt-part').style.display = pro ? 'none' : '';
     cat.parentElement.style.display = pro ? 'none' : '';
   };
-  detail = { id, workBox, cutBox, transcriptBox, v, ytBox, ttBox, moveBox, folderEl, ensureSaved, chanInfo, chan, aiBox, genBox, reviseBox, mirrorBox, player, f, applyMode, setField, setCover, setCoverFromFrame, isDirty: () => !saveBtn.disabled, markClean: () => { saveBtn.disabled = true; }, cleanup: () => document.removeEventListener('keydown', onKey) };
+  detail = { id, actionBar, showArea, saveBtn, workBox, cutBox, transcriptBox, v, ytBox, ttBox, moveBox, folderEl, ensureSaved, chanInfo, chan, aiBox, genBox, reviseBox, mirrorBox, player, f, applyMode, setField, setCover, setCoverFromFrame, isDirty: () => !saveBtn.disabled, markClean: () => { saveBtn.disabled = true; }, cleanup: () => document.removeEventListener('keydown', onKey) };
   updateDetail(); drawWork(); pollActivity();
 }
 
@@ -1275,6 +1388,29 @@ function updateDetail(force) {
     } }, '🗑 Löschen'));
   }
   detail.moveBox.replaceChildren(...b);
+  drawActionBar();
+}
+
+// Feste Leiste unten in der Video-Ansicht: die wichtigsten Knöpfe sind immer erreichbar (sie drücken die echten Knöpfe im Bereich „Prüfen & Freigeben“)
+function drawActionBar() {
+  if (!detail?.actionBar) return;
+  const v = detail.v;
+  const proxy = (orig, label, cls) => orig ? h('button', { class: cls, disabled: orig.disabled, onclick: () => { detail.showArea('pruefen'); orig.click(); } }, label) : null;
+  const kids = [];
+  if (v.folder === 'geschnitten' || v.folder === 'hochgeladen') {
+    const yt = detail.ytBox.querySelector('button.btn.yt'), tt = detail.ttBox.querySelector('button.btn.tt');
+    kids.push(yt ? proxy(yt, '▲ YouTube', 'btn yt') : (v.yt?.state && v.yt.state !== 'none' ? stateChip('YouTube', v.yt) : null));
+    kids.push(tt ? proxy(tt, '▲ TikTok', 'btn tt') : (v.tt?.state && v.tt.state !== 'none' ? stateChip('TikTok', v.tt) : null));
+    const arch = [...detail.moveBox.querySelectorAll('button')].find((x) => /Archiv/.test(x.textContent));
+    if (arch) kids.push(proxy(arch, '✓ Archiv', 'btn'));
+  } else if ([...INBOXES, 'rohvideos'].includes(v.folder)) {
+    kids.push(proxy(detail.cutBox.querySelector('.cutplan button.primary'), '✂ Schneiden', 'btn primary'));
+  }
+  const trash = [...detail.moveBox.querySelectorAll('button.danger')].find((x) => /Löschen/.test(x.textContent) && !/Endgültig/.test(x.textContent));
+  if (detail.saveBtn && !detail.saveBtn.disabled) kids.push(proxy(detail.saveBtn, '💾 Speichern', 'btn primary'));
+  kids.push(h('span', { style: { flex: '1' } }), trash ? proxy(trash, '🗑', 'btn ghost danger') : null);
+  detail.actionBar.replaceChildren(...kids.filter(Boolean));
+  detail.actionBar.hidden = !kids.some((k) => k && k.tagName === 'BUTTON');
 }
 
 // ---------- Hochladen in die Zentrale ----------
@@ -2210,7 +2346,7 @@ async function renderSettings() {
 
     const head = h('h3', {}, h('span', { class: 'dot' }), p.name, p.isDefault ? h('span', { class: 'chip' }, 'Standard') : null);
     head.firstChild.style.background = p.color;
-    const box = h('div', { class: 'box channelbox' }, head,
+    const box = h('div', { class: 'box channelbox', id: 'ch-' + p.id }, head,
       h('div', { class: 'two' }, h('div', {}, h('label', {}, 'Name'), name), h('div', {}, h('label', {}, 'Farbe'), color)),
       isPro(p) ? null : h('label', { class: 'check' }, def, 'Standardkanal (wenn kein Stichwort passt)'),
       h('label', {}, 'Beschreibung für die KI (Thema, Ton, Publikum)'), style,
@@ -2820,14 +2956,49 @@ async function renderSettings() {
     ['s-kdenlive', 'Kdenlive'], ['s-helfer', 'Rechenhelfer'], ['s-google', 'YouTube-App'], ['s-tiktok', 'TikTok-App'], ['s-info', 'Info-Seite'], ['s-sicherung', 'Sicherung'], ['s-allgemein', 'Allgemein']];
   [[claudeBox, 's-claude'], [cloudBox, 's-cloud'], [llmBox, 's-lokal'], [cutBox, 's-schnitt'], [twitchBox, 's-twitch'], [statsBox, 's-zahlen'], [musicBox, 's-musik'], [sfxBox, 's-sfx'], [creditBox, 's-guthaben'], [orgBox, 's-ordnung'], [thumbBox, 's-bilder'], [kdBox, 's-kdenlive'], [helperBox, 's-helfer'], [googleBox, 's-google'],
     [tiktokBox, 's-tiktok'], [infoBox, 's-info'], [backupBox, 's-sicherung'], [account, 's-allgemein']].forEach(([el, id]) => { el.id = id; el.style.scrollMarginTop = '110px'; });
-  const jumpBar = h('div', { class: 'setjump' }, jumps.map(([id, label]) => h('button', { class: 'btn small', onclick: () => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, label)));
-  mainEl.replaceChildren(jumpBar,
+  // Kästen zugeklappt (Überschrift antippen), Suche darüber; selten Gebrauchtes steht unter „Erweitert“
+  let openSet; try { openSet = new Set(JSON.parse(localStorage.getItem('vz-setopen') || '[]')); } catch { openSet = new Set(); }
+  const boxes = [claudeBox, cloudBox, llmBox, cutBox, twitchBox, statsBox, musicBox, sfxBox, creditBox, orgBox, thumbBox, kdBox, helperBox, googleBox, tiktokBox, infoBox, backupBox, account];
+  const setOpen = (el, on, keep = true) => {
+    el.classList.toggle('shut', !on);
+    if (keep) { if (on) openSet.add(el.id); else openSet.delete(el.id); try { localStorage.setItem('vz-setopen', JSON.stringify([...openSet])); } catch { /* egal */ } }
+  };
+  const chanBoxes = st.profiles.map(channelBox);
+  for (const el of [...boxes, ...chanBoxes]) {
+    const head = el.querySelector(':scope > h3');
+    if (!head) continue;
+    el.classList.add('fold');
+    head.setAttribute('role', 'button'); head.tabIndex = 0;
+    const tog = () => setOpen(el, el.classList.contains('shut'));
+    head.addEventListener('click', tog);
+    head.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tog(); } });
+    setOpen(el, openSet.has(el.id) || location.hash.endsWith(el.id), false);
+  }
+  const jumpTo = (id) => { const el = document.getElementById(id); if (!el) return; if (el.classList.contains('fold')) setOpen(el, true); if (advanced.contains(el)) advanced.open = true; el.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  const jumpBar = h('div', { class: 'setjump' }, jumps.map(([id, label]) => h('button', { class: 'btn small', onclick: () => jumpTo(id) }, label)));
+  const ADV = [kdBox, helperBox, googleBox, tiktokBox, infoBox, llmBox];
+  const advanced = h('details', { class: 'advanced' }, h('summary', {}, '🔧 Erweitert – Kdenlive, Rechenhelfer, Lokale KI, YouTube-/TikTok-App, Info-Seite'), h('div', { class: 'settings' }, ADV));
+  try { advanced.open = localStorage.getItem('vz-setadv') === '1'; } catch { /* egal */ }
+  advanced.addEventListener('toggle', () => { try { localStorage.setItem('vz-setadv', advanced.open ? '1' : '0'); } catch { /* egal */ } });
+  const setSearch = h('input', { type: 'search', class: 'setsearch', placeholder: 'Einstellung suchen … (z. B. Musik, Schlüssel, Untertitel)', oninput: () => {
+    const q = setSearch.value.trim().toLowerCase();
+    let advHit = false;
+    for (const el of [...boxes, ...chanBoxes]) {
+      const hit = !q || el.textContent.toLowerCase().includes(q) || [...el.querySelectorAll('input[placeholder], textarea[placeholder]')].some((x) => x.placeholder.toLowerCase().includes(q));
+      el.hidden = !hit;
+      if (el.classList.contains('fold')) el.classList.toggle('shut', q ? !hit : !openSet.has(el.id));
+      if (q && hit && ADV.includes(el)) advHit = true;
+    }
+    if (q) advanced.open = advHit || advanced.open;
+  } });
+  mainEl.replaceChildren(setSearch, jumpBar,
     h('div', { class: 'bar', id: 's-kanaele', style: { scrollMarginTop: '110px' } }, h('h2', { class: 'h2' }, 'Kanäle'), h('span', { class: 'hint' }, 'Jeder Kanal hat eigene YouTube-/TikTok-Verbindung und Vorgaben. Die Zentrale schlägt je Video den Kanal vor.'),
       h('div', { style: { flex: '1' } }),
       h('button', { class: 'btn small', onclick: () => { const n = prompt('Name des neuen Kanals:'); if (n) run(() => api('POST', '/api/profiles', { name: n }), 'Kanal angelegt.')(); } }, '+ Kanal')),
-    h('div', { class: 'settings' }, st.profiles.map(channelBox)),
-    h('h2', { class: 'h2', style: { marginTop: '24px' } }, 'Apps & Zugang'),
-    h('div', { class: 'settings' }, claudeBox, cloudBox, llmBox, cutBox, twitchBox, statsBox, musicBox, sfxBox, creditBox, orgBox, thumbBox, kdBox, helperBox, googleBox, tiktokBox, infoBox, backupBox, account));
+    h('div', { class: 'settings channels' }, chanBoxes),
+    h('h2', { class: 'h2', style: { marginTop: '24px' } }, 'Einstellungen'),
+    h('div', { class: 'settings' }, boxes.filter((b) => !ADV.includes(b))),
+    advanced);
 }
 
 start();

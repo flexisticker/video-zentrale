@@ -579,6 +579,15 @@ selbst in YouTube Studio), TikTok = **Entwurf** im Posteingang (Kunde postet in 
   gesprochener Einstieg, Auto-Punch, je eine Fassung. **Nicht getestet:** echte KI (Ton-Wahl, 3 Einstiege, Score-Ehrlichkeit), zweiter Anlauf, Frage am Ende, keepBetter, Überarbeiten/Kdenlive
   mit gesprochenem Einstieg (Überarbeitung verliert ihn, Kdenlive-Projekt enthält ihn nicht). **Offen (zugesagt):** Paket 2 Oberfläche (Reiter nach Arbeitsweg + „Archiv“, Video-Ansicht in 3 Bereichen
   mit fester Freigabe-Leiste, Durchwischen am Handy, Einstellungen zugeklappt + Suche, Karten-Status), Paket 3 Ablauf (zwei Spuren in der Warteschlange, Sammel-Freigabe). KI-Zwischenbilder (fal-Video) nur angeboten.
+- 1.41.0 (08.12.2026): **Paket 2 von 3 – Oberfläche** (nur `public/`, keine neuen Routen). `TABS` in Arbeitsreihenfolge, `ARCHIVE` (hochgeladen/rohvideos/bibliothek/papierkorb) als
+  Unterreiter `.subtabs` unter „🗄 Archiv“ (`lastArchive()` in `localStorage vz-archiv`; **`app.replaceChildren` nur mit `.filter(Boolean)`** – null schreibt „null“). Handy-Leiste: Eingang, Freigabe,
+  Posten, Zahlen, Mehr (Coach + Archiv unter Mehr). Karten: `statusChip(v)` (nur Ordner geschnitten), `platformChips(v)` (nur wenn dort etwas passiert ist). Video-Ansicht: `panels`
+  pruefen/verbessern/werkzeuge (`.segs`, `showArea`, `sessionStorage vz-area`; Rohvideo: Schnitt-Plan im ersten Bereich), links nur Player (`.dleft` sticky), `drawActionBar()` = feste Leiste
+  `.actionbar`, deren Knöpfe die echten Knöpfe drücken (`button.btn.yt/.tt`, Archiv, Schneiden, Speichern, Löschen). `swipeMode(list)` + `approveVideo(v)` (Upload YouTube privat/TikTok-Entwurf
+  über die vorhandenen Routen; eine Rückfrage je Runde; bei `tiktok.directPost` kein TikTok). Einstellungen: `.box.fold/.shut` (offene in `vz-setopen`), Kanal-Kästen `#ch-<id>`, `.setsearch`,
+  `details.advanced` (Kdenlive, Rechenhelfer, Lokale KI, YouTube-/TikTok-App, Info-Seite; `vz-setadv`), Sprungleiste klappt auf. Getestet (Playwright 1400/390 px, Testdaten): alle Reiter ohne
+  Überlauf, Einstellungen 9661 → 1009 px (PC) bzw. 23664 → 1906 px (Handy), Suche, 3 Bereiche, Leiste mit Speichern, Durchwischen (Später, Verwerfen, Freigeben-Fehlermeldung ohne Verbindung).
+  **Nicht getestet:** Freigeben im Durchwischen mit verbundenem Kanal, echte Handys (Autoplay mit Ton, iOS-Vollbild), `test/ui.cjs` weiter veraltet. **Offen:** Paket 3 (zwei Spuren, Sammel-Freigabe).
 - **Regel (Kundenvorgabe 28.11.2026):** Alles in den Videos muss **gewerblich nutzbar** sein (Twitch-Bits = gewerblich). Schriften (OFL/Apache), Noto-Emoji (Apache 2.0) ok;
   KI-Musik/Sounds über fal (Sonilo): Recht hängt laut Sonilo vom Konto-Tarif ab – im Zweifel Herkunft/Lizenz festhalten. Eigene Musik (Epidemic) = Tarif des Kunden.
   Neue Effekte/Sounds/Musik nur aus gewerblich nutzbaren Quellen oder per fal erzeugen.

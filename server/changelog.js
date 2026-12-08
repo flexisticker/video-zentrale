@@ -1,5 +1,12 @@
 // Was ist neu – neueste Version oben. Bei jeder Auslieferung ergänzen (und package.json-Version erhöhen).
 export const CHANGELOG = [
+  { version: '1.41.0', date: '08.12.2026', items: [
+    '🧭 Reiter in der Reihenfolge deines Arbeitswegs: Eingang → Zur Freigabe → Zum Posten → Zahlen → Coach. Hochgeladen, Rohvideos, Bibliothek und Papierkorb liegen jetzt zusammen unter „🗄 Archiv“.',
+    '🎬 Video-Ansicht aufgeräumt: drei Bereiche – „Prüfen & Freigeben“ (Titelbild, Texte, Hochladen), „Verbessern“ (KI-Bewertung, Überarbeiten, KI-Titelbilder) und „Werkzeuge“ (Erzählstimme, Kdenlive, Spiegeln, Facecam, Texte). Unten bleibt eine Leiste mit den wichtigsten Knöpfen immer sichtbar.',
+    '📱 Neu: „Durchwischen“ unter „Zur Freigabe“ – ein Video nach dem anderen im Vollbild, mit drei Knöpfen: Verwerfen, Überarbeiten, Freigeben (YouTube privat + TikTok-Entwurf).',
+    '🏷 Karten zeigen einen klaren Status: „bereit zur Freigabe“, „Einstieg schwach“, „Mängel – ansehen“, „wird bearbeitet“ … Die leeren „YouTube: –“-Schildchen sind weg.',
+    '⚙ Einstellungen: alle Kästen zugeklappt (Überschrift antippen), Suche oben, selten Gebrauchtes unter „Erweitert“. Am Handy statt 28 Bildschirmen noch gut zwei.',
+  ] },
   { version: '1.40.0', date: '08.12.2026', items: [
     '🎬 Neu: KI-Regie. Die KI entscheidet je Short selbst, was er ist – lustig, Rage, episch, spannend, sachlich, entspannt oder „satisfying“ – und richtet danach Effekt-Menge, Tempo, Texte und Hook-Look aus. Am Kanal steht dafür bei Tempo und Effekten jetzt „automatisch“ (weiter fest einstellbar).',
     '⚡ Die ersten 3 Sekunden: Vor dem Rechnen sieht sich die KI den Anfang und den Höhepunkt dicht bebildert an, baut 3 verschiedene Einstiege, bewertet sie und nimmt den stärksten. Unter 7 von 10 gibt es einen zweiten Anlauf. Die Bewertung steht am Video („Einstieg 8/10“).',
